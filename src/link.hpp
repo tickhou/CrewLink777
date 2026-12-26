@@ -1,0 +1,432 @@
+#pragma once
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <bcrypt.h>
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <CommonCrypto/CommonHMAC.h>
+#endif
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <utility>
+
+namespace crew {
+using Bytes = std::string;
+using std::string;
+constexpr int Port = 49777;
+inline double now() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+inline void check(bool okay, const char *message = "Invalid frame") {
+    if (!okay)
+        throw std::runtime_error(message);
+}
+// Both platform targets use little-endian IEEE-754. No structs or pointers go on the wire.
+struct Writer {
+    Bytes b;
+    template <class T> void put(T v) { b.append(reinterpret_cast<const char *>(&v), sizeof v); }
+    void u8(uint8_t n) { put(n); }
+    void u16(uint16_t n) { put(n); }
+    void u32(uint32_t n) { put(n); }
+    void f(float x) {
+        check(std::isfinite(x));
+        put(x);
+    }
+    void d(double x) {
+        check(std::isfinite(x));
+        put(x);
+    }
+    void str(const string &s) {
+        check(s.size() < 256);
+        u8(uint8_t(s.size()));
+        b += s;
+    }
+};
+struct Reader {
+    const Bytes &b;
+    size_t pos = 0;
+    template <class T> T take() {
+        check(pos + sizeof(T) <= b.size());
+        T n;
+        memcpy(&n, b.data() + pos, sizeof n);
+        pos += sizeof n;
+        return n;
+    }
+    unsigned u8() { return take<uint8_t>(); }
+    unsigned u16() { return take<uint16_t>(); }
+    unsigned u32() { return take<uint32_t>(); }
+    float f(float low, float high) {
+        float n = take<float>();
+        check(n >= low && n <= high);
+        return n;
+    }
+    double d(double low, double high) {
+        double n = take<double>();
+        check(n >= low && n <= high);
+        return n;
+    }
+    string bytes(size_t size) {
+        check(size <= b.size() - pos);
+        pos += size;
+        return b.substr(pos - size, size);
+    }
+    string str() { return bytes(u8()); }
+    void end() { check(pos == b.size()); }
+};
+inline Bytes randomBytes(size_t n) {
+    Bytes out(n, 0);
+#ifdef _WIN32
+    check(BCryptGenRandom(nullptr, (PUCHAR)out.data(), ULONG(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0,
+          "RNG failed");
+#else
+    arc4random_buf(out.data(), n);
+#endif
+    return out;
+}
+inline string newCode() {
+    string out;
+    while (out.size() < 16)
+        for (unsigned char b : randomBytes(24)) {
+            if (b < 250)
+                out += char('0' + b % 10);
+            if (out.size() == 16)
+                break;
+        }
+    return out;
+}
+inline Bytes mac(const Bytes &key, const Bytes &data) {
+    Bytes result(32, 0);
+#ifdef _WIN32
+    BCRYPT_ALG_HANDLE h = nullptr;
+    check(BCryptOpenAlgorithmProvider(&h, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG) == 0,
+          "HMAC unavailable");
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    auto status = BCryptCreateHash(h, &hash, nullptr, 0, (PUCHAR)key.data(), ULONG(key.size()), 0);
+    if (!status)
+        status = BCryptHashData(hash, (PUCHAR)data.data(), ULONG(data.size()), 0);
+    if (!status)
+        status = BCryptFinishHash(hash, (PUCHAR)result.data(), 32, 0);
+    if (hash)
+        BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(h, 0);
+    check(status == 0, "HMAC failed");
+#else
+    CCHmac(kCCHmacAlgSHA256, key.data(), key.size(), data.data(), data.size(), result.data());
+#endif
+    return result;
+}
+inline bool same(const Bytes &a, const Bytes &b) {
+    if (a.size() != b.size())
+        return false;
+    volatile unsigned diff = 0;
+    for (size_t i = 0; i < a.size(); i++)
+        diff = diff | unsigned(a[i] ^ b[i]);
+    return diff == 0;
+}
+inline bool privateIP(in_addr ip) {
+    auto x = ntohl(ip.s_addr);
+    return (x >> 24) == 10 || (x >> 24) == 127 || (x >> 20) == 0xac1 || (x >> 16) == 0xc0a8 ||
+           (x >> 22) == 0x191 || (x >> 16) == 0xa9fe;
+}
+inline sockaddr_in address(const string &ip, int port = Port) {
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(uint16_t(port));
+    check(inet_pton(AF_INET, ip.c_str(), &a.sin_addr) == 1 && privateIP(a.sin_addr),
+          "Enter a private LAN or VPN IPv4 address");
+    return a;
+}
+inline std::vector<string> interfaces() {
+    std::vector<string> list;
+    auto add = [&](sockaddr *a) {
+        if (!a || a->sa_family != AF_INET)
+            return;
+        auto ip = reinterpret_cast<sockaddr_in *>(a)->sin_addr;
+        if (!privateIP(ip) || ntohl(ip.s_addr) >> 24 == 127)
+            return;
+        char buf[INET_ADDRSTRLEN]{};
+        if (inet_ntop(AF_INET, &ip, buf, sizeof buf) &&
+            std::find(list.begin(), list.end(), buf) == list.end())
+            list.emplace_back(buf);
+    };
+#ifdef _WIN32
+    ULONG size = 16384;
+    for (int i = 0; i < 3; i++) {
+        std::vector<unsigned char> data(size);
+        auto p = reinterpret_cast<IP_ADAPTER_ADDRESSES *>(data.data());
+        auto res = GetAdaptersAddresses(
+            AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, nullptr, p,
+            &size);
+        if (res == ERROR_BUFFER_OVERFLOW)
+            continue;
+        if (!res)
+            for (; p; p = p->Next)
+                if (p->OperStatus == IfOperStatusUp)
+                    for (auto u = p->FirstUnicastAddress; u; u = u->Next)
+                        add(u->Address.lpSockaddr);
+        break;
+    }
+#else
+    ifaddrs *head = nullptr;
+    if (getifaddrs(&head) == 0) {
+        for (auto p = head; p; p = p->ifa_next)
+            add(p->ifa_addr);
+        freeifaddrs(head);
+    }
+#endif
+    return list;
+}
+#ifdef _WIN32
+using Socket = SOCKET;
+constexpr Socket bad = INVALID_SOCKET;
+inline void closeSocket(Socket s) {
+    closesocket(s);
+}
+inline bool again() {
+    auto e = WSAGetLastError();
+    return e == WSAEWOULDBLOCK || e == WSAEINPROGRESS || e == WSAEINTR;
+}
+inline bool startNetwork() {
+    WSADATA d;
+    return WSAStartup(MAKEWORD(2, 2), &d) == 0;
+}
+inline void stopNetwork() {
+    WSACleanup();
+}
+#else
+using Socket = int;
+constexpr Socket bad = -1;
+inline void closeSocket(Socket s) {
+    ::close(s);
+}
+inline bool again() {
+    return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINPROGRESS || errno == EINTR;
+}
+inline bool startNetwork() {
+    return true;
+}
+inline void stopNetwork() {
+}
+#endif
+inline void option(Socket s, int level, int name) {
+    int v = 1;
+    check(setsockopt(s, level, name, reinterpret_cast<char *>(&v), sizeof v) == 0, "Socket option failed");
+}
+inline void configure(Socket s) {
+#ifdef _WIN32
+    u_long mode = 1;
+    check(ioctlsocket(s, FIONBIO, &mode) == 0, "Socket setup failed");
+#else
+    check(fcntl(s, F_SETFL, O_NONBLOCK) != -1, "Socket setup failed");
+    option(s, SOL_SOCKET, SO_NOSIGPIPE);
+#endif
+    option(s, IPPROTO_TCP, TCP_NODELAY);
+}
+
+// One peer, bounded non-blocking work per frame. New nonces and directional
+// session keys on every connection. Transport privacy comes from the VPN.
+class Link {
+    Socket s = bad;
+    string input, output, secret, txKey, rxKey, challenge;
+    uint32_t tx = 0, rx = 0;
+    double since = 0;
+    enum Step { Off, Listen, Connecting, WaitHello, WaitProof, WaitConfirm, Ready } stage = Off;
+    void raw(const Bytes &b) {
+        check(b.size() > 0 && b.size() <= 4096 && output.size() + b.size() + 2 <= 16384, "Slow connection");
+        Writer w;
+        w.u16(uint16_t(b.size()));
+        output += w.b;
+        output += b;
+    }
+    void keys(const Bytes &both, bool host) {
+        auto c = mac(secret, "CL777/1/C" + both), f = mac(secret, "CL777/1/F" + both);
+        txKey = host ? c : f;
+        rxKey = host ? f : c;
+        secret.clear();
+    }
+    void handshake(const Bytes &b) {
+        if (stage == WaitHello) {
+            check(b.size() == 21 && b.substr(0, 5) == "CL771", "Protocol mismatch");
+            auto nonce = randomBytes(16);
+            keys(b + nonce, false);
+            raw(nonce + mac(txKey, "join"));
+            stage = WaitConfirm;
+        } else if (stage == WaitProof) {
+            check(b.size() == 48);
+            keys(challenge + b.substr(0, 16), true);
+            check(same(b.substr(16), mac(rxKey, "join")), "Incorrect code. Host again");
+            raw(mac(txKey, "accept"));
+            stage = Ready;
+        } else {
+            check(stage == WaitConfirm && same(b, mac(rxKey, "accept")), "Pairing failed");
+            stage = Ready;
+        }
+    }
+
+  public:
+    Link() = default;
+    Link(const Link &) = delete;
+    Link &operator=(const Link &) = delete;
+    ~Link() { stop(); }
+    void stop() {
+        if (s != bad)
+            closeSocket(s);
+        s = bad;
+        stage = Off;
+        tx = rx = 0;
+        input.clear();
+        output.clear();
+        secret.clear();
+        challenge.clear();
+        txKey.clear();
+        rxKey.clear();
+    }
+    bool open() const { return stage != Off; }
+    bool paired() const { return stage == Ready; }
+    bool listening() const { return stage == Listen; }
+    void start(bool host, const string &ip, const string &code, double t, int port = Port) {
+        stop();
+        check(code.size() == 16 && code.find_first_not_of("0123456789") == string::npos,
+              "Enter the 16-digit code");
+        auto a = address(ip, port);
+        try {
+            s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            check(s != bad, "Network unavailable");
+            configure(s);
+            since = t;
+            secret = code;
+            if (host) {
+#ifdef _WIN32
+                option(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE);
+#else
+                option(s, SOL_SOCKET, SO_REUSEADDR);
+#endif
+                check(bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0 && listen(s, 1) == 0,
+                      "Port 49777 busy or IP unavailable");
+                stage = Listen;
+            } else {
+                int r = connect(s, reinterpret_cast<sockaddr *>(&a), sizeof a);
+                check(r == 0 || again(), "Check IP and VPN connection");
+                stage = r == 0 ? WaitHello : Connecting;
+            }
+        } catch (...) {
+            stop();
+            throw;
+        }
+    }
+    void sendPacket(const Bytes &payload) {
+        check(paired() && tx != UINT32_MAX);
+        Writer w;
+        w.u32(++tx);
+        w.b += payload;
+        raw(w.b + mac(txKey, w.b));
+    }
+    void flush() {
+        if (output.empty())
+            return;
+        int n = int(send(s, output.data(), int(output.size()), 0));
+        if (n < 0 && again())
+            return;
+        check(n > 0, "Lost link");
+        output.erase(0, size_t(n));
+    }
+    template <class Handle> void poll(double t, Handle handle) {
+        if (stage == Off)
+            return;
+        if (stage == Listen) {
+            check(t - since < 300, "Code expired. Host again");
+            sockaddr_in a{};
+            socklen_t len = sizeof a;
+            auto p = accept(s, reinterpret_cast<sockaddr *>(&a), &len);
+            if (p == bad) {
+                check(again(), "Listen failed");
+                return;
+            }
+            if (!privateIP(a.sin_addr)) {
+                closeSocket(p);
+                return;
+            }
+            closeSocket(s);
+            s = p;
+            configure(s);
+            since = t;
+            challenge = "CL771" + randomBytes(16);
+            raw(challenge);
+            stage = WaitProof;
+        }
+        if (!paired())
+            check(t - since < 10, "Pairing timeout. Check VPN/firewall");
+        if (stage == Connecting) {
+#ifdef _WIN32
+            fd_set wr, err;
+            FD_ZERO(&wr);
+            FD_SET(s, &wr);
+            err = wr;
+            timeval timeout{};
+            int r = select(int(s + 1), nullptr, &wr, &err, &timeout);
+#else
+            // X-Plane may have hundreds of scenery files open.
+            pollfd fd{s, POLLOUT, 0};
+            int r = ::poll(&fd, 1, 0);
+#endif
+            if (r == 0)
+                return;
+            int error = 0;
+            socklen_t len = sizeof error;
+            check(r > 0 && getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&error), &len) == 0 &&
+                      error == 0,
+                  "Cannot reach host. Check VPN/firewall");
+            stage = WaitHello;
+        }
+        flush();
+        char buf[8192];
+        int n = int(recv(s, buf, sizeof buf, 0));
+        if (n > 0)
+            input.append(buf, n);
+        else
+            check(n < 0 && again(), "Peer disconnected. Check pairing code");
+        check(input.size() <= 24576, "Receive backlog");
+        for (int count = 0; count < 48 && input.size() >= 2; count++) {
+            Reader header{input};
+            size_t length = header.u16();
+            check(length && length <= 4096);
+            if (input.size() < length + 2)
+                break;
+            auto msg = input.substr(2, length);
+            input.erase(0, length + 2);
+            if (!paired()) {
+                handshake(msg);
+                continue;
+            }
+            check(msg.size() > 36);
+            auto body = msg.substr(0, msg.size() - 32);
+            check(same(msg.substr(body.size()), mac(rxKey, body)), "Invalid authentication");
+            Reader r{body};
+            check(rx != UINT32_MAX && r.u32() == ++rx, "Out of sequence");
+            handle(r);
+            r.end();
+        }
+        flush();
+    }
+};
+} // namespace crew

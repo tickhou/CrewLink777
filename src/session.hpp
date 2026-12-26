@@ -1,0 +1,323 @@
+#pragma once
+#include "model.hpp"
+
+namespace crew {
+struct Event {
+    unsigned id, phase;
+};
+struct Change {
+    unsigned id, stamp;
+    float value;
+};
+struct Note {
+    double when;
+    string message;
+};
+inline string valueLabel(const Datum &d, float v) {
+    if (d.label == "GEAR")
+        return v ? "GEAR DOWN" : "GEAR UP";
+    char buf[48];
+    if (d.label.find("COM") == 0)
+        snprintf(buf, sizeof buf, "%s %.3f", d.label.c_str(), v / 1000.);
+    else if (d.label == "SQUAWK")
+        snprintf(buf, sizeof buf, "SQUAWK %04d", int(v));
+    else
+        snprintf(buf, sizeof buf, "%s %g", d.label.c_str(), double(v));
+    return buf;
+}
+struct Session {
+    Link wire;
+    Identity me, peer;
+    bool host = false, helloSent = false, helloSeen = false, active = false;
+    Timing clock;
+    Pilot pilot, otherPilot;
+    Motion motion, other;
+    Authority pf;
+    double lastSent = -1, readyTime = -1;
+    const std::vector<Datum> specs = fields();
+    const std::vector<Action> buttons = actions();
+    std::vector<Register> regs;
+    Bytes availability, common;
+    std::deque<Note> history;
+    std::vector<Event> events;
+    std::vector<Change> edits;
+    bool requestFO = false, requestReturn = false;
+    std::function<void(unsigned, float)> set;
+    std::function<void(unsigned, unsigned)> press;
+    std::function<void()> release;
+    uint32_t acknowledged = 0;
+    // Never follow frames from the monitoring seat before it acknowledges the grant.
+    bool handingOver() const { return host && pf.fo && acknowledged != pf.epoch; }
+    bool flying() const { return pf.flying(host) || handingOver(); }
+    bool live(double t) const { return active && clock.fresh(t) && !motion.paused && !other.paused; }
+    bool allowed(unsigned id) const { return id < common.size() && common[id]; }
+    unsigned key(unsigned id) const { return unsigned(specs.size()) + id; }
+    void note(string s, double t) {
+        history.push_front({t, std::move(s)});
+        if (history.size() > 6)
+            history.pop_back();
+    }
+    void stop() {
+        if (release)
+            release();
+        wire.stop();
+        active = helloSent = helloSeen = requestFO = requestReturn = false;
+        clock = {};
+        pf = {};
+        acknowledged = 0;
+        peer = {};
+        otherPilot = {};
+        other = {};
+        events.clear();
+        edits.clear();
+        common.clear();
+        regs.clear();
+        lastSent = readyTime = -1;
+    }
+    void start(bool captain, const string &ip, const string &code, Identity identity, Bytes caps, double t,
+               int port = Port) {
+        stop();
+        identity.validate();
+        me = identity;
+        check(caps.size() == specs.size() + buttons.size(), "Profile size mismatch");
+        availability = std::move(caps);
+        regs.resize(specs.size());
+        host = captain;
+        history.clear();
+        wire.start(host, ip, code, t, port);
+    }
+    void control(double t) {
+        check(live(t), "Check pause or link quality");
+        if (host) {
+            pf.transfer(!pf.fo, t);
+            note(pf.fo ? "Waiting for FO confirmation" : "CAPT has control", t);
+        } else if (pf.fo) {
+            requestReturn = true;
+        } else {
+            pf.request(t);
+            requestFO = true;
+        }
+    }
+    void command(unsigned i, unsigned phase, double t) {
+        if (!live(t) || !allowed(key(i)) || phase > 2)
+            return;
+        check(events.size() < 64, "Too many simultaneous inputs");
+        events.push_back({i, phase});
+    }
+    void local(unsigned i, float value, double t) {
+        if (!helloSeen || !allowed(i) || i >= specs.size())
+            return;
+        auto &reg = regs[i];
+        const auto &d = specs[i];
+        if (!d.valid(value))
+            return;
+        if (!reg.initialized && host) {
+            reg = {3, value, 0, true};
+            edits.push_back({i, 3, value});
+        } else if (!live(t)) {
+            if (!host && reg.revision == 0)
+                return;
+            reg.observed = value;
+            reg.initialized = true;
+        } else if (reg.edit(host, value, t, d)) {
+            edits.push_back({i, reg.revision, value});
+        }
+        check(edits.size() <= 256, "Control backlog");
+    }
+    void hello() {
+        Writer w;
+        w.u8(1);
+        w.str(me.model);
+        w.str(me.version);
+        w.u8(uint8_t(me.xp));
+        w.u16(uint16_t(availability.size()));
+        w.b += availability;
+        wire.sendPacket(w.b);
+        helloSent = true;
+    }
+    void frame(double t) {
+        Writer w;
+        w.u8(2);
+        w.d(t);
+        w.d(std::max(0., clock.remoteTime));
+        w.u32(pf.epoch);
+        w.u8(pf.fo);
+        w.u8(requestFO ? 1 : requestReturn ? 2 : 0);
+        pilot.encode(w);
+        motion.write(w);
+        w.u16(uint16_t(edits.size()));
+        for (auto e : edits) {
+            w.u16(uint16_t(e.id));
+            w.u32(e.stamp);
+            w.f(e.value);
+        }
+        w.u16(uint16_t(events.size()));
+        for (auto e : events) {
+            w.u16(uint16_t(e.id));
+            w.u8(uint8_t(e.phase));
+        }
+        wire.sendPacket(w.b);
+        events.clear();
+        edits.clear();
+        requestFO = requestReturn = false;
+        lastSent = t;
+    }
+    void receive(Reader &r, double t) {
+        unsigned kind = r.u8();
+        if (kind == 1 && !helloSeen) {
+            peer = {r.str(), r.str(), int(r.u8())};
+            me.compatible(peer);
+            check(r.u16() == availability.size(), "Different plugin builds");
+            common = r.bytes(availability.size());
+            r.end();
+            for (size_t i = 0; i < common.size(); i++)
+                common[i] = (common[i] == 1 && availability[i] == 1);
+            // Prefer the actual FF lever when both builds export it.
+            if (common[6])
+                common[8] = 0;
+            if (common[7])
+                common[9] = 0;
+            unsigned fallback = unsigned(specs.size()) - 5;
+            for (string primary : {"beaconLightSwitch", "navLightSwitch", "strobeLightSwitch",
+                                   "taxiLightSwitch", "passSignsSeatbeltsSwitch"}) {
+                for (unsigned i = 0; i < fallback; i++)
+                    if (specs[i].label == primary && common[i])
+                        common[fallback] = 0;
+                fallback++;
+            }
+            helloSeen = true;
+            return;
+        }
+        check(helloSeen && kind == 2);
+        double sent = r.d(0, 1e12), echo = r.d(0, 1e12);
+        unsigned epoch = r.u32(), fo = r.u8(), request = r.u8();
+        check(fo < 2 && request < 3 && (host || request == 0));
+        auto p = Pilot::read(r);
+        auto m = Motion::read(r);
+        auto n = r.u16();
+        check(n <= 256);
+        std::vector<Change> updates;
+        for (unsigned j = 0; j < n; j++) {
+            auto id = r.u16(), stamp = r.u32();
+            auto v = r.f(-1e6, 1e6);
+            check(id < specs.size() && allowed(id) && specs[id].valid(v) && stamp > 1 &&
+                  stamp < 0x7fffffffu && (stamp % 2) == unsigned(!host));
+            updates.push_back({id, stamp, v});
+        }
+        n = r.u16();
+        check(n <= 64);
+        std::vector<Event> inputs;
+        for (unsigned j = 0; j < n; j++) {
+            auto id = r.u16(), phase = r.u8();
+            check(id < buttons.size() && allowed(key(id)) && phase <= 2);
+            inputs.push_back({id, phase});
+        }
+        r.end();
+        check((host ? p : pilot).mode != 1, "FO must disconnect xPilot Pilot mode");
+        motion.checkDistance(m, !active);
+        clock.sample(t, sent, echo);
+        if (active && clock.fresh(t)) {
+            const char *labels[] = {"HDG", "ALT", "SPD", "V/S"};
+            for (int i = 0; i < 4; i++)
+                if (other.dials[i] != m.dials[i]) {
+                    char dial[80];
+                    snprintf(dial, sizeof dial, "%s  /  %s %g", host ? "FO panel" : "CAPT panel", labels[i],
+                             double(m.dials[i]));
+                    if (!history.empty() && history.front().message.find(" panel  /  ") != string::npos &&
+                        t - history.front().when < .25)
+                        history.pop_front();
+                    note(dial, t);
+                }
+        }
+        other = m;
+        otherPilot = p;
+        if (!active) {
+            active = true;
+            note("Paired / CAPT has control", t);
+            if (me.xp != peer.xp)
+                note("Mixed XP versions / experimental", t);
+        }
+        if (host) {
+            check(epoch >= acknowledged && epoch <= pf.epoch, "Invalid authority");
+            if (handingOver() && epoch == pf.epoch)
+                note("FO has control", t);
+            acknowledged = epoch;
+            if (epoch == pf.epoch)
+                check(bool(fo) == pf.fo, "Conflicting control owner");
+            if (epoch == pf.epoch && live(t)) {
+                if (request == 1 && !pf.fo) {
+                    pf.request(t);
+                    note("FO requests control", t);
+                }
+                if (request == 2 && pf.fo) {
+                    pf.transfer(false, t);
+                    note("CAPT has control", t);
+                }
+            }
+        } else {
+            if (epoch != pf.epoch)
+                note(fo ? "FO has control" : "CAPT has control", t);
+            // A grant can be cancelled by an immediate captain takeover
+            // before the next transmit tick. Both changes then share a frame.
+            if (!fo && !pf.fo && epoch == pf.epoch + 2 && pf.requestedUntil > 0) {
+                pf.epoch = epoch;
+                pf.requestedUntil = 0;
+            } else {
+                pf.observe(fo, epoch);
+            }
+        }
+        if (!clock.fresh(t)) {
+            check(inputs.empty() && updates.empty(), "Late input. Re-pair while parked");
+            return;
+        }
+        auto who = host ? "FO  /  " : "CAPT  /  ";
+        for (auto e : updates) {
+            auto &reg = regs[e.id];
+            bool first = !reg.revision;
+            if (reg.receive(e.stamp, e.value, t)) {
+                set(e.id, e.value);
+                if (!first)
+                    note(who + valueLabel(specs[e.id], e.value), t);
+            }
+        }
+        for (auto e : inputs) {
+            press(e.id, e.phase);
+            if (e.phase != 2)
+                note(who + buttons[e.id].label, t);
+        }
+    }
+    template <class Sample> void tick(double t, Sample sample) {
+        if (!wire.open())
+            return;
+        try {
+            if (active) {
+                check(t - clock.last < 1.4, "Link timeout. Local control");
+                if (!clock.fresh(t)) {
+                    if (release)
+                        release();
+                    check(events.empty() && edits.empty(), "Delayed controls. Local control");
+                }
+            }
+            wire.poll(t, [&](Reader &r) { receive(r, t); });
+            if (!wire.paired())
+                return;
+            if (readyTime < 0)
+                readyTime = t;
+            if (!active)
+                check(t - readyTime < 8, "Preflight timeout");
+            if (!helloSent)
+                hello();
+            if (helloSeen) {
+                check((host ? otherPilot : pilot).mode != 1, "FO must disconnect xPilot Pilot mode");
+                sample();
+                if (t - lastSent >= 1. / 30. - .0001)
+                    frame(t);
+            }
+            wire.flush();
+        } catch (...) {
+            stop();
+            throw;
+        }
+    }
+};
+} // namespace crew
