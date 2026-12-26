@@ -8,21 +8,47 @@ inline constexpr const char *dialPaths[]{"heading_dial_deg_mag_pilot", "altitude
                                          "airspeed_dial_kts_mach", "vvi_dial_fpm"};
 inline constexpr const char *lampNames[]{"LNAV",   "VNAV", "FLCH", "LOC",     "APP", "AltHOLD",
                                          "CaptAP", "FoAP", "AT",   "HdgHOLD", "VS"};
-inline constexpr const char *modePaths[]{
-    "servos_on",           "flight_director_mode", "autothrottle_on",   "heading_mode",
-    "altitude_mode",       "nav_status",           "vnav_status",       "glideslope_status",
-    "approach_status",     "airspeed_is_mach",     "roll_status",       "heading_status",
-    "heading_hold_status", "track_status",         "runway_status",     "runway_track_status",
-    "gpss_status",         "rollout_status",       "flare_status",      "backcourse_status",
-    "TOGA_lateral_status", "pitch_status",         "vvi_status",        "fpa_status",
-    "speed_status",        "altitude_hold_status", "vnav_speed_status", "TOGA_status"};
+inline constexpr const char *modePaths[]{"servos_on",
+                                         "flight_director_mode",
+                                         "autothrottle_on",
+                                         "heading_mode",
+                                         "altitude_mode",
+                                         "nav_status",
+                                         "vnav_status",
+                                         "glideslope_status",
+                                         "approach_status",
+                                         "airspeed_is_mach",
+                                         "roll_status",
+                                         "heading_status",
+                                         "heading_hold_status",
+                                         "track_status",
+                                         "runway_status",
+                                         "runway_track_status",
+                                         "gpss_status",
+                                         "rollout_status",
+                                         "flare_status",
+                                         "backcourse_status",
+                                         "TOGA_lateral_status",
+                                         "pitch_status",
+                                         "vvi_status",
+                                         "fpa_status",
+                                         "speed_status",
+                                         "altitude_hold_status",
+                                         "vnav_speed_status",
+                                         "TOGA_status",
+                                         "flight_director2_mode",
+                                         "master_flight_director",
+                                         "flight_director_command_bars_pilot",
+                                         "flight_director_command_bars_copilot",
+                                         "attitude_status"};
 inline constexpr const char *modeNames[]{
-    "AP SERVOS",  "FD",       "A/T",      "LATERAL", "VERTICAL", "NAV",         "VNAV PATH",
-    "GLIDESLOPE", "APPROACH", "IAS/MACH", "ROLL",    "HDG SEL",  "HDG HOLD",    "TRK",
-    "RWY",        "RWY TRK",  "GPSS",     "ROLLOUT", "FLARE",    "BACK COURSE", "TOGA LAT",
-    "PITCH",      "V/S",      "FPA",      "SPD",     "ALT HOLD", "VNAV SPD",    "TOGA"};
+    "AP SERVOS",   "FD",        "A/T",          "LATERAL",    "VERTICAL", "NAV",         "VNAV PATH",
+    "GLIDESLOPE",  "APPROACH",  "IAS/MACH",     "ROLL",       "HDG SEL",  "HDG HOLD",    "TRK",
+    "RWY",         "RWY TRK",   "GPSS",         "ROLLOUT",    "FLARE",    "BACK COURSE", "TOGA LAT",
+    "PITCH",       "V/S",       "FPA",          "SPD",        "ALT HOLD", "VNAV SPD",    "TOGA",
+    "FO DIRECTOR", "MASTER FD", "CAPT FD BARS", "FO FD BARS", "ATTITUDE"};
 static_assert(std::size(modePaths) == std::size(modeNames));
-inline constexpr const char *windowNames[]{"ok", "isSpdOpen", "isVsOpen"};
+inline constexpr const char *windowNames[]{"ok", "isSpdOpen", "isVsOpen", "isTrk", "isFpa"};
 constexpr unsigned unknown = 255;
 constexpr unsigned rotaryStart = 16;
 inline bool isRotary(unsigned action) {
@@ -53,13 +79,13 @@ inline float tolerance(int i, bool mach) {
 struct Turn {
     uint32_t stamp = 0;
     float target = 0;
-    bool mach = false;
+    bool mach = false, automatic = false;
 };
 // Report only independently observed indications. Unknown is distinct from off.
 struct Deck {
     std::array<uint8_t, 11> lamps;
     std::array<uint8_t, std::size(modePaths)> modes;
-    std::array<uint8_t, 3> windows;
+    std::array<uint8_t, std::size(windowNames)> windows;
     uint8_t dials = 0, rotaries = 0;
     std::array<Turn, 4> moves{};
     Deck() {
@@ -68,6 +94,15 @@ struct Deck {
         windows.fill(unknown);
     }
     bool mach() const { return modes[9] == 1; }
+    bool commonUnits(int i, const Deck &peer) const {
+        if (i == 2)
+            return modes[9] <= 1 && modes[9] == peer.modes[9];
+        if (i == 0 || i == 3) {
+            auto index = i == 0 ? 3 : 4;
+            return windows[index] == peer.windows[index] && windows[index] != 1;
+        }
+        return true;
+    }
     bool available(int i) const {
         return (dials & (1u << i)) && windows[0] != 0 && (i != 2 || (windows[1] != 0 && modes[9] <= 1)) &&
                (i != 3 || windows[2] != 0);
@@ -85,7 +120,7 @@ struct Deck {
             w.u32(m.stamp);
             if (m.stamp) {
                 w.f(m.target);
-                w.u8(m.mach);
+                w.u8(uint8_t(m.mach | (m.automatic ? 2 : 0)));
             }
         }
     }
@@ -112,8 +147,9 @@ struct Deck {
                 continue;
             move.target = r.f(-10000, 50000);
             auto unit = r.u8();
-            move.mach = unit == 1;
-            check(move.stamp >= 2 && move.stamp < 0x7fffffff && unit <= 1 && (!unit || i == 2) &&
+            move.mach = (unit & 1) != 0;
+            move.automatic = (unit & 2) != 0;
+            check(move.stamp >= 2 && move.stamp < 0x7fffffff && unit <= 3 && (!move.mach || i == 2) &&
                       validDial(i, move.target, move.mach),
                   "Invalid MCP target");
         }
@@ -166,9 +202,9 @@ struct Rotary {
             sendTarget(host, v, mach, t);
         }
     }
-    void sendTarget(bool host, float v, bool mach, double t) {
+    void sendTarget(bool host, float v, bool mach, double t, bool automatic = false) {
         latest = ((latest >> 1) + 1) * 2 + unsigned(host);
-        outgoing = {latest, v, mach};
+        outgoing = {latest, v, mach, automatic};
         publishedUntil = t + .42;
         changedUntil = 0;
         pending = waiting = false;
@@ -247,6 +283,56 @@ struct Rotary {
         return err > 0 ? count : -count;
     }
 };
+// A single correction for a stable, bounded discrepancy. A failed
+// attempt stays latched until the two indications actually converge.
+struct AutoAlign {
+    bool attempted = false, watching = false;
+    double since = 0;
+    float source = 0, peer = 0;
+    static bool compatible(int i, const Deck &a, const Deck &b) {
+        if (a.windows[0] != 1 || b.windows[0] != 1 || !a.available(i) || !b.available(i))
+            return false;
+        if (i == 0 && (a.windows[3] != 0 || b.windows[3] != 0))
+            return false;
+        if (i == 2 && (a.mach() != b.mach() || a.windows[1] != 1 || b.windows[1] != 1))
+            return false;
+        if (i == 3 && (a.windows[2] != 1 || b.windows[2] != 1 || a.windows[4] != 0 || b.windows[4] != 0))
+            return false;
+        auto same = [](const auto &x, const auto &y) {
+            for (size_t j = 0; j < x.size(); ++j)
+                if (x[j] != unknown && y[j] != unknown && x[j] != y[j])
+                    return false;
+            return true;
+        };
+        return same(a.lamps, b.lamps) && same(a.modes, b.modes) && same(a.windows, b.windows);
+    }
+    static bool bounded(int i, float x, float y, bool mach) {
+        const float limit[] = {30, 3000, mach ? .05f : 30.f, 1000};
+        return validDial(i, x, mach) && validDial(i, y, mach) && std::abs(dialError(i, x, y)) <= limit[i];
+    }
+    bool propose(int i, float x, float y, bool mach, bool quiet, double t) {
+        auto delta = std::abs(dialError(i, x, y));
+        if (delta <= tolerance(i, mach)) {
+            *this = {};
+            return false;
+        }
+        if (!quiet || attempted || !bounded(i, x, y, mach)) {
+            watching = false;
+            return false;
+        }
+        if (!watching || x != source || y != peer) {
+            watching = true;
+            source = x;
+            peer = y;
+            since = t;
+            return false;
+        }
+        if (t - since < 1.8)
+            return false;
+        attempted = true;
+        return true;
+    }
+};
 struct ModeMonitor {
     string candidate, warning;
     double since = 0;
@@ -254,9 +340,13 @@ struct ModeMonitor {
                 double t) {
         string diff;
         auto different = [](unsigned x, unsigned y) { return x != unknown && y != unknown && x != y; };
-        for (int i = 0; i < 3 && diff.empty(); i++)
+        for (size_t i = 0; i < a.windows.size() && diff.empty(); i++)
             if (different(a.windows[i], b.windows[i]))
-                diff = i == 0 ? "MCP POWER" : i == 1 ? "SPD WINDOW" : "V/S WINDOW";
+                diff = i == 0   ? "MCP POWER"
+                       : i == 1 ? "SPD WINDOW"
+                       : i == 2 ? "V/S WINDOW"
+                       : i == 3 ? "HDG / TRK"
+                                : "VS / FPA";
         if (a.windows[0] != 0 && b.windows[0] != 0) {
             for (unsigned i = 0; i < a.lamps.size() && diff.empty(); i++)
                 if (different(a.lamps[i], b.lamps[i]))

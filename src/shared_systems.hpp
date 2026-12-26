@@ -245,7 +245,7 @@ using Ramp = Signals<std::size(groundPaths)>;
 using Breakers = Signals<std::size(breakerNames)>;
 using Cautions = Signals<std::size(cautionNames)>;
 struct ExtraSystems {
-    enum : uint8_t { Ground = 1, Faults = 2, Pulls = 8 };
+    enum : uint8_t { Ground = 1, Faults = 2, Pulls = 8, Align = 16 };
     uint8_t consent = 0;
     bool parked = false;
     Ramp ramp;
@@ -273,8 +273,8 @@ struct ExtraSystems {
     }
     void read(Reader &r) {
         auto bits = r.u8();
-        check(bits < 16, "Invalid training flags");
-        consent = uint8_t(bits & 11);
+        check(bits < 32, "Invalid training flags");
+        consent = uint8_t(bits & 27);
         parked = (bits & 4) != 0;
         ramp.read(r);
         cautions.read(r);

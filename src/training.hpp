@@ -160,10 +160,12 @@ struct Training {
     }
     void toggle(Session &s, uint8_t feature, double time) {
         check(feature == ExtraSystems::Ground || feature == ExtraSystems::Faults ||
-              feature == ExtraSystems::Pulls);
+              feature == ExtraSystems::Pulls || feature == ExtraSystems::Align);
         if (!(consent & feature)) {
             check(s.live(time) && s.practice(), "Training requires both xPilot clients offline");
             check(s.motion.extra.parked && s.other.extra.parked, "Both park with parking brakes first");
+            if (feature == ExtraSystems::Align)
+                check(s.profile.ff(), "FF777 required");
             if (feature == ExtraSystems::Pulls) {
                 auto &fo = s.host ? s.other.extra : s.motion.extra;
                 auto &cap = s.host ? s.motion.extra : s.other.extra;
@@ -178,7 +180,7 @@ struct Training {
             cb.reset();
         else if (feature == ExtraSystems::Faults)
             restore();
-        else {
+        else if (feature == ExtraSystems::Ground) {
             lastGround = {};
             compared = false;
         }

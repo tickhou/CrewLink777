@@ -1,4 +1,4 @@
-# Verification • 0.5.0-alpha.1
+# Verification • 0.6.0-alpha.1
 
 This is an offline test build. Passing transport and mock tests does not establish actual aircraft compatibility or flight stability.
 
@@ -8,7 +8,7 @@ This is an offline test build. Passing transport and mock tests does not establi
 | Windows x64 PE plugin | Cross-built with Zig, XPLM imports and five exported entry points inspected |
 | Native macOS session tests | Passed with AddressSanitizer and UndefinedBehaviorSanitizer |
 | Windows session tests | Passed via Wine on the same Mac |
-| Model checks | 1,168 model checks per platform including malformed and truncated packets, motion bounds, version and variant gates, pilot roles and private IP ranges |
+| Model checks | 1,207 model checks per platform including malformed and truncated packets, motion bounds, version and variant gates, pilot roles and private IP ranges |
 | Loopback | 10,000 simulated ticks per platform after initial sync without spurious repeated writes in the fixture |
 | Longer native loopback | 108,000 active ticks representing 3,672 simulated seconds. 360 cycles of handoff, Captain takeover, priority PTT, radio tuning, button delivery and route digest checks. |
 | Control tests | Wrong code, mismatch before writes, concurrent edits, pilot handoff, immediate cancellation, held events, pause, duplicate visible FO guard, timeout |
@@ -28,11 +28,14 @@ This is an offline test build. Passing transport and mock tests does not establi
 | Aircraft identification | Read-only local scan recognized 9 XP12 and 6 XP11 definitions across Laminar and ToLiss variants. AI, seaplane, 737 mod and wrong simulator variants excluded. Matching counts with shuffled command IDs rejected before writes. |
 | Callsign and logs | Hidden by default, explicit one-sided opt-in and hiding again checked. Local interface report fixture excludes the sample callsign and aircraft path. |
 | FF native snapshots | Parsed 1,225 state records from an actual local XP12 777-300ER save and 1,217 from an XP11 777-200ER save. The comparison packets round-tripped in memory. |
+| FF timer training | Read-only in-memory round trips on 1,225 XP12 B77W and 1,217 XP11 B772 timers, including matching subsystem references in three additional INIs for each aircraft. A synthetic 1,225-item transfer, copy, post-load comparison algorithm and overwrite refusal were tested on macOS and Windows under Wine. Actual FF reload and activation are pending. |
+| Auto align | Twin mock adapters corrected a stable altitude difference after bilateral consent, skipped one-sided consent and mode disagreement. Unit, latch and range checks passed. The procedure does not inject hidden FF autopilot states. |
+| Panel | Tested drag, re-center, minimize, restore, click regions, sidebar, mode pagination, keyboard focus and training tabs with fake XPLM. Offline rendering used the Mac atlas. A separate raster test checked 376 non-space glyphs across four styles on Mac and Windows under Wine. Live graphics driver behavior is pending. |
 | FF scenario coordination | Two mock seats compared identical and different scenario digests, the five-second cue and matching and different failure states. Synthetic blank files, CRCRLF, stale records and duplicate flags covered. Native EFB activation and trigger timing are unverified. |
 | FF switches | Mock B77W XP12 and B772 XP11/12 pairs each exercised mouse-to-detent movement, reversal, nonresponse, one-way observation and blocked CDU3 service key mismatches. |
 | FF breakers | 122 possible positions. Mock directional command, delayed position feedback, read-only and unresponsive handles, opt-in and no automatic reset tested. Actual actuator availability unknown. |
 | XP training | Simulated two simultaneous failures, timed Captain fault, pre-existing FO events, pause, disconnect cleanup, GPU, chocks, parked interlock and xPilot shutdown tested. |
-| macOS compatibility check | All 50 XPLM imports present on local XP11 and XP12 Intel frameworks and XP12 Apple Silicon framework. |
+| macOS compatibility check | All 53 XPLM imports present on local XP11 and XP12 Intel frameworks and XP12 Apple Silicon framework. |
 | Two real FF aircraft, XP11 and XP12 flight behavior | Pending |
 | Physical Windows PC, remote VPN, real VATSIM connection | Pending |
 

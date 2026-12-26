@@ -187,6 +187,12 @@ void XPLMGetWindowGeometry(XPLMWindowID w, int *l, int *t, int *r, int *b) {
     *r = win(w).right;
     *b = win(w).bottom;
 }
+void XPLMSetWindowGeometry(XPLMWindowID w, int l, int t, int r, int b) {
+    win(w).left = l;
+    win(w).top = t;
+    win(w).right = r;
+    win(w).bottom = b;
+}
 void XPLMSetWindowIsVisible(XPLMWindowID w, int v) {
     win(w).visible = v;
 }
@@ -213,11 +219,17 @@ void XPLMDrawString(float *, int x, int y, const char *text, int *, XPLMFontID) 
     assert(x >= 0 && y >= 0 && x < 1440 && y < 900 && text);
     draws++;
 }
+#ifdef CREW_PREVIEW
+#include "panel_preview.inc"
+#else
 void glColor4f(GLfloat, GLfloat, GLfloat, GLfloat) {
 }
 void glBegin(GLenum) {
 }
 int vertices = 0;
+void glVertex2f(GLfloat, GLfloat) {
+    vertices++;
+}
 void glVertex2i(GLint, GLint) {
     ++vertices;
 }
@@ -255,6 +267,7 @@ void twinCockpits(Identity plane) {
     data["sim/flightmodel/failures/onground_any"].v = 1;
     data[wheel].v = data[pitch].v = data[roll].v = data[beacon].v = 0;
     data[alt].v = 10000;
+    data["1-sim/output/mcp/ok"].v = 1;
     data[knob].v = 0;
     for (auto &action : captain.buttons) {
         cmds[action.path] = {};
@@ -374,6 +387,15 @@ void twinCockpits(Identity plane) {
     };
     step(20);
     assert(captain.live(t) && officer.live(t));
+    assert(captain.timerWindow(t) && officer.timerWindow(t));
+    FFTimers savedTimes;
+    savedTimes.layout = fingerprint("fixture");
+    savedTimes.times.assign(1225, 123456789);
+    captain.timers.offer(savedTimes, t);
+    step(12);
+    assert(officer.timers.ready(t) && officer.timers.times == savedTimes.times);
+
+    std::cout << "FF timer packet exchange over paired loopback passed\n";
     auto snapshot = [](int state) {
         return FFCheck::parseSnapshot("[failList/1]\ninfo>str=Test display fault\nstate>num=" +
                                       std::to_string(state) + ".000000\n[failList/1/group]\n1>str=test\n");
@@ -536,6 +558,24 @@ void twinCockpits(Identity plane) {
     step(4);
     assert(right.monitor.warning.empty());
     std::cout << "MCP re-alignment and armed/captured state disagreement passed\n";
+    left.training.toggle(captain, ExtraSystems::Align, t);
+    data[alt].v = 11800;
+    step(70);
+    assert(otherData[alt].v == 11600);
+    swapSeat();
+    right.training.toggle(officer, ExtraSystems::Align, t);
+    swapSeat();
+    data["sim/cockpit2/autopilot/flare_status"].v = 0;
+    step(70);
+    assert(otherData[alt].v == 11600);
+    otherData["sim/cockpit2/autopilot/flare_status"].v = 0;
+    step(75);
+    assert(otherData[alt].v == 11800 && otherApplied == 5);
+    left.training.toggle(captain, ExtraSystems::Align, t);
+    swapSeat();
+    right.training.toggle(officer, ExtraSystems::Align, t);
+    swapSeat();
+    std::cout << "Automatic MCP correction, bilateral consent and mode lock passed\n";
     officer.control(t);
     step(4);
     captain.control(t);
@@ -927,10 +967,46 @@ int main() {
     }
     menu(nullptr, nullptr);
     assert(a->info.find("B77W") != string::npos);
-    a->draw();
-    a->click(11);
-    a->draw();
-    a->click(1);
+    auto panel = [&] {
+        a->draw();
+        auto &v = a->boxes;
+        for (size_t i = 0; i < v.size(); ++i) {
+            auto b = v[i];
+            assert(b.x >= 0 && b.y >= 0 && b.x + b.w <= W && b.y + b.h <= H);
+            for (size_t j = 0; j < i; ++j) {
+                auto c = v[j];
+                assert(c.x + c.w <= b.x || b.x + b.w <= c.x || c.y + c.h <= b.y || b.y + b.h <= c.y);
+            }
+        }
+    };
+    auto tap = [&](int id) {
+        panel();
+        for (auto b : a->boxes)
+            if (b.id == id) {
+                int x = win(a->win).left + b.x + b.w / 2, y = win(a->win).top - b.y - b.h / 2;
+                mouse(a->win, x, y, xplm_MouseDown, nullptr);
+                mouse(a->win, x, y, xplm_MouseUp, nullptr);
+                return;
+            }
+        assert(false);
+    };
+    tap(82);
+    assert(win(a->win).left == (1440 - W) / 2);
+    int oldX = win(a->win).left, oldY = win(a->win).top;
+    mouse(a->win, oldX + 120, oldY - 15, xplm_MouseDown, nullptr);
+    mouse(a->win, oldX + 135, oldY - 20, xplm_MouseDrag, nullptr);
+    mouse(a->win, oldX + 135, oldY - 20, xplm_MouseUp, nullptr);
+    assert(win(a->win).left == oldX + 15 && win(a->win).top == oldY - 5);
+    tap(81);
+    assert(!win(a->win).visible && win(a->banner).visible);
+    win(a->banner).handleMouseClickFunc(a->banner, 0, 0, xplm_MouseDown, nullptr);
+    assert(win(a->win).visible && !win(a->banner).visible && !a->mini);
+    tap(80);
+    assert(!win(a->win).visible);
+    a->show();
+    tap(11);
+    tap(5);
+    tap(1);
     for (char ch : string("100.64.1.5"))
         key(a->win, ch, xplm_DownFlag, 0, nullptr, 0);
     assert(a->ip == "100.64.1.5");
@@ -1002,7 +1078,27 @@ int main() {
     a->draw();
     menu(nullptr, reinterpret_cast<void *>(19));
     assert(a->page == 8);
-    a->draw();
+    for (int tab = 0; tab <= 9; ++tab) {
+        tap(40 + tab);
+        assert(a->page == tab);
+        panel();
+    }
+    tap(41);
+    tap(64);
+    panel();
+    tap(74);
+    for (int i = 1; i < 7; ++i)
+        tap(76);
+    panel();
+    tap(75);
+    tap(63);
+    tap(47);
+    tap(61);
+    panel();
+    tap(60);
+    tap(48);
+    std::cout
+        << "Panel navigation, drag, minimize, reopen, disjoint click regions and training pages passed\n";
     s.host = false;
     int startVertices = vertices;
     s.other.stick = {.5f, -.2f, 0};
@@ -1199,3 +1295,5 @@ int main() {
     std::cout << "3D knob, button duration, bounded Yoke writes, switch feedback and MCP lamp check passed\n";
     std::cout << "Mock XPLM: startup, panel, callback suppression, motion, pilot mode and cleanup passed\n";
 }
+
+#endif

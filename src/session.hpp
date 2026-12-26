@@ -1,6 +1,6 @@
 #pragma once
 #include "profiles.hpp"
-#include "ff_failures.hpp"
+#include "ff_timers.hpp"
 #include "radio.hpp"
 #include "route.hpp"
 
@@ -46,6 +46,11 @@ struct Session {
     Link wire;
     Transfer route;
     FFReview snapshot, scenario;
+    TimerShare timers;
+    bool timerWindow(double t) const {
+        return profile.ff() && live(t) && practice() && motion.ground && other.ground &&
+               motion.extra.parked && other.extra.parked;
+    }
     double activateAt = -100;
     bool countdownPending = false;
     bool scenarioMatches(double t) const {
@@ -121,6 +126,7 @@ struct Session {
         route = {};
         snapshot = {};
         scenario = {};
+        timers = {};
         activateAt = -100;
         countdownPending = false;
         active = helloSent = helloSeen = requestFO = requestReturn = false;
@@ -266,6 +272,11 @@ struct Session {
                 };
                 sendReview(snapshot, FFCheck::Snapshot);
                 sendReview(scenario, FFCheck::Scenario);
+                if (host && timerWindow(t)) {
+                    auto chunk = timers.next(t);
+                    if (!chunk.empty())
+                        wire.sendPacket(chunk);
+                }
                 if (countdownPending && host && scenarioMatches(t) && activateAt > t + 4.5) {
                     Writer cue;
                     cue.u8(7);
@@ -332,6 +343,14 @@ struct Session {
             note("FF / " + review.result(type, t), t);
             return;
         }
+        if (active && profile.ff() && !host && kind == 8) {
+            if (timerWindow(t)) {
+                timers.accept(r, t);
+                if (timers.ready(t))
+                    note("FF timers received / review before saving", t);
+            }
+            return;
+        }
         if (active && profile.ff() && !host && kind == 7) {
             auto match = r.bytes(32);
             auto delay = r.f(4.4f, 5.1f);
@@ -354,7 +373,9 @@ struct Session {
         auto p = Pilot::read(r);
         auto m = Motion::read(r);
         for (const auto &move : m.deck.moves)
-            check(!move.stamp || move.stamp % 2 == unsigned(!host), "Invalid selector owner");
+            check(!move.stamp ||
+                      (move.stamp % 2 == unsigned(!host) && (!move.automatic || (!host && profile.ff()))),
+                  "Invalid selector owner");
         auto n = r.u16();
         check(n <= 256);
         std::vector<Change> updates;
@@ -499,6 +520,8 @@ struct Session {
                 hello();
             if (helloSeen) {
                 check((host ? otherPilot : pilot).mode != 1, "FO must disconnect xPilot Pilot mode");
+                if (!timerWindow(t))
+                    timers = {};
                 if (!live(t) || !practice()) {
                     activateAt = -100;
                     countdownPending = false;

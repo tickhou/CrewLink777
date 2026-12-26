@@ -7,16 +7,23 @@
 #include <OpenGL/gl.h>
 #endif
 #include <memory>
+#include "panel_font.hpp"
 
 namespace {
 using namespace crew;
-constexpr int W = 522, H = 434;
+constexpr int W = 734, H = 514;
 struct Color {
     float r, g, b;
 };
-constexpr Color bg{.042f, .079f, .123f}, slate{.081f, .137f, .196f}, rule{.14f, .236f, .305f},
-    dim{.59f, .70f, .78f}, white{.94f, .975f, 1}, mint{.257f, .905f, .76f}, gold{1, .75f, .35f},
-    coral{1, .48f, .42f}, ink{.02f, .11f, .14f};
+constexpr Color rgb(unsigned n) {
+    return {float((n >> 16) & 255) / 255, float((n >> 8) & 255) / 255, float(n & 255) / 255};
+}
+constexpr Color bg = rgb(0xf6f7fa), paper = rgb(0xffffff), side = rgb(0xe8eef6), rule = rgb(0xdce1e8),
+                slate = rgb(0xeff1f5), shadow = rgb(0xd7dce4), muted = rgb(0xb8c1cd), white = rgb(0x1b2331),
+                dim = rgb(0x5c687b), blue = rgb(0x0668dd), softBlue = rgb(0xe0edff), green = rgb(0x26ba61),
+                mint = rgb(0x087653), softGreen = rgb(0xdff3ea), orange = rgb(0xeb9d19), gold = rgb(0x995500),
+                coral = rgb(0xc63531);
+void menu(void *, void *);
 struct Box {
     int x, y, w, h, id;
 };
@@ -47,7 +54,7 @@ struct App {
             check(s.host, "Captain previews the latest .fms");
             preview = {};
             preview = Route::latest(planFolder());
-            say(preview.summary() + " / confirm in menu");
+            say(preview.summary() + " / confirm to share");
         } else if (id == 11) {
             check(s.host && preview.ready(), "Preview latest SimBrief .fms first");
             preview.save(planFolder());
@@ -110,7 +117,11 @@ struct App {
         choice = 0;
         try {
             auto a = aircraft();
-            info = a.model + "    XP " + std::to_string(a.xp) + (a.ff() ? "    FF " : "    ") + a.version;
+            info = a.model + "    /    XP " + std::to_string(a.xp) +
+                   (a.ff() ? "    /    FlightFactor " + std::to_string(std::stoi(a.version.substr(0, 2))) +
+                                 "." + std::to_string(std::stoi(a.version.substr(2, 2))) + "." +
+                                 std::to_string(std::stoi(a.version.substr(4, 2)))
+                           : "    /    " + a.version);
         } catch (const std::exception &e) {
             info = e.what();
         }
@@ -118,6 +129,9 @@ struct App {
     void show() {
         if (!s.wire.open())
             status();
+        mini = false;
+        if (banner)
+            XPLMSetWindowIsVisible(banner, 0);
         XPLMSetWindowIsVisible(win, 1);
         XPLMBringWindowToFront(win);
     }
@@ -142,6 +156,8 @@ struct App {
         if (sharing && menu)
             menuItems();
         wipe(code);
+        manual = mini = inviteCopied = timing = showKeys = false;
+        modePage = -1;
         page = 0;
         error.clear();
         info = std::move(why);
@@ -165,7 +181,7 @@ struct App {
     }
     void update() {
         if (!s.wire.open()) {
-            if (banner && now() > until && XPLMGetWindowIsVisible(banner))
+            if (banner && !mini && now() > until && XPLMGetWindowIsVisible(banner))
                 XPLMSetWindowIsVisible(banner, 0);
             return;
         }
@@ -189,7 +205,7 @@ struct App {
                                          s.handingOver() || s.pf.requestedUntil > time ||
                                          (!s.history.empty() && time - s.history.front().when < 3 &&
                                           s.history.front().message.find("control") != string::npos));
-                bool visible = !XPLMGetWindowIsVisible(win) && (show || time < until);
+                bool visible = !XPLMGetWindowIsVisible(win) && (mini || show || time < until);
                 if (visible != bool(XPLMGetWindowIsVisible(banner)))
                     XPLMSetWindowIsVisible(banner, visible);
             }
@@ -198,43 +214,110 @@ struct App {
             say(info);
         }
     }
-    void box(int x, int y, int w, int h, Color c) {
+    PanelFont font;
+    int ox = 0, oy = 0, dragX = 0, dragY = 0;
+    bool dragging = false, mini = false, manual = false, inviteCopied = false;
+    void shape(Color c, GLenum mode = GL_QUADS) {
         XPLMSetGraphicsState(0, 0, 0, 0, 1, 0, 0);
         glColor4f(c.r, c.g, c.b, 1);
-        glBegin(GL_QUADS);
-        glVertex2i(left + x, top - y);
-        glVertex2i(left + x + w, top - y);
-        glVertex2i(left + x + w, top - y - h);
-        glVertex2i(left + x, top - y - h);
+        glBegin(mode);
+    }
+    void vertex(double x, double y) { glVertex2f(float(left + ox + x), float(top - oy - y)); }
+    void box(int x, int y, int w, int h, Color c, int r = 0) {
+        if (w < 1 || h < 1)
+            return;
+        r = std::min({r, w / 2, h / 2});
+        if (!r) {
+            shape(c);
+            vertex(x, y);
+            vertex(x + w, y);
+            vertex(x + w, y + h);
+            vertex(x, y + h);
+            glEnd();
+            return;
+        }
+        shape(c, GL_TRIANGLE_FAN);
+        for (int k = 0; k < 4; ++k) {
+            double u = k == 0 || k == 3 ? x + r : x + w - r, v = k < 2 ? y + r : y + h - r;
+            for (int i = 0; i <= 7; ++i) {
+                double a = 3.141592654 + (k + i / 7.) * 1.570796327;
+                vertex(u + std::cos(a) * r, v + std::sin(a) * r);
+            }
+        }
         glEnd();
     }
-    void text(int x, int y, string a, Color c = white, int width = W) {
-        float rgb[3] = {c.r, c.g, c.b};
-        int span = std::min(width, W - x - 6);
-        if (XPLMMeasureString(xplmFont_Proportional, a.data(), int(a.size())) > span) {
-            while (a.size() > 1 &&
-                   XPLMMeasureString(xplmFont_Proportional, a.data(), int(a.size())) > span - 12)
-                a.pop_back();
-            a += "...";
+    void line(int x, int y, int a, int b, Color c, double weight = 1.6) {
+        double dx = a - x, dy = b - y, m = .5 * weight / std::max(1., std::hypot(dx, dy));
+        shape(c);
+        vertex(x + dy * m, y - dx * m);
+        vertex(a + dy * m, b - dx * m);
+        vertex(a - dy * m, b + dx * m);
+        vertex(x - dy * m, y + dx * m);
+        glEnd();
+    }
+    void text(int x, int y, string label, Color color = white, int width = W,
+              PanelFont::Style style = PanelFont::Body, bool centered = false) {
+        int room = std::min(width, W - x - ox - 5);
+        if (room < 4)
+            return;
+        for (auto &c : label)
+            if (static_cast<unsigned char>(c) < 32 || static_cast<unsigned char>(c) > 126)
+                c = '?';
+        if (font.width(label, style) > room) {
+            int dots = font.width("...", style);
+            while (!label.empty() && font.width(label, style) + dots > room)
+                label.pop_back();
+            label += "...";
         }
-        XPLMDrawString(rgb, left + x, top - y, a.data(), nullptr, xplmFont_Proportional);
+        if (centered)
+            x += std::max(0, (room - font.width(label, style)) / 2);
+        float rgb[] = {color.r, color.g, color.b};
+        font.draw(left + ox + x, top - oy - y, label, rgb, style);
+    }
+    void label(int x, int y, const string &s, Color color = white, int width = 480) {
+        text(x, y, s, color, width, PanelFont::Medium);
+    }
+    void caption(int x, int y, const string &s, Color color = dim, int width = 480) {
+        text(x, y, s, color, width, PanelFont::Caption);
+    }
+    void hit(int x, int y, int w, int h, int id) { boxes.push_back({x + ox, y + oy, w, h, id}); }
+    void card(int x, int y, int w, int h, int radius = 12) {
+        box(x, y + 1, w, h, shadow, radius);
+        box(x, y, w, h, rule, radius);
+        box(x + 1, y + 1, w - 2, h - 2, paper, radius - 1);
     }
     void button(int x, int y, int w, int id, const string &name, bool active = false, bool use = true) {
-        box(x, y, w, 30, active ? mint : use ? rule : slate);
-        int width = int(XPLMMeasureString(xplmFont_Proportional, name.c_str(), int(name.size())));
-        text(x + std::max(5, (w - width) / 2), y + 20, name, !use ? dim : active ? ink : white, w - 8);
-        if (use)
-            boxes.push_back({x, y, w, 30, id});
-    }
-    void entry(int y, int id, string label, string value) {
-        text(22, y + 21, label, dim);
-        box(155, y, 344, 34, slate);
-        if (focus == id) {
-            box(155, y + 32, 344, 2, mint);
-            value += "_";
+        Color fill = active ? blue : paper, fg = active ? paper : id == 15 ? coral : white;
+        if (!use) {
+            fill = slate;
+            fg = dim;
         }
-        text(168, y + 22, value, white);
-        boxes.push_back({155, y, 344, 34, id});
+        box(x, y + 1, w, 30, use ? shadow : slate, 8);
+        box(x, y, w, 30, active && use ? blue : rule, 8);
+        box(x + 1, y + 1, w - 2, 28, fill, 7);
+        text(x + 4, y + 20, name, fg, w - 8, PanelFont::Medium, true);
+        if (use)
+            hit(x, y, w, 30, id);
+    }
+    void toggle(int x, int y, int w, int id, const string &name, bool on, bool shared, bool allowed) {
+        bool usable = allowed || on;
+        int track = x + w - 38;
+        text(x, y + 19, name, usable ? white : dim, w - 110, PanelFont::Medium);
+        text(track - 67, y + 18, on ? (shared ? "On" : "Waiting") : "Off", on ? (shared ? mint : gold) : dim,
+             62, PanelFont::Caption, true);
+        box(track, y + 4, 38, 22, on ? (shared ? green : orange) : muted, 11);
+        box(track + (on ? 18 : 2), y + 6, 18, 18, paper, 9);
+        if (usable)
+            hit(x, y, w, 30, id);
+    }
+    void entry(int y, int id, string name, string value) {
+        label(22, y + 21, name, dim, 109);
+        box(140, y, 359, 34, focus == id ? blue : rule, 8);
+        box(142, y + 2, 355, 30, paper, 6);
+        if (focus == id)
+            value += "|";
+        text(152, y + 22, value, white, 337);
+        hit(140, y, 359, 34, id);
     }
     string spaced() {
         string out;
@@ -245,46 +328,99 @@ struct App {
         }
         return out;
     }
+    void planeMark(int x, int y, int size, Color c) {
+        auto p = [&](int u, int v) { vertex(x + size * u / 32., y + size * v / 32.); };
+        shape(c);
+        p(14, 4);
+        p(18, 4);
+        p(17, 29);
+        p(15, 29);
+        p(3, 17);
+        p(16, 9);
+        p(16, 16);
+        p(3, 20);
+        p(29, 17);
+        p(16, 9);
+        p(16, 16);
+        p(29, 20);
+        p(10, 27);
+        p(16, 23);
+        p(16, 27);
+        p(10, 29);
+        p(22, 27);
+        p(16, 23);
+        p(16, 27);
+        p(22, 29);
+        glEnd();
+        box(x + size * 14 / 32, y + size * 2 / 32, std::max(2, size / 8), std::max(2, size / 8), c, 3);
+    }
     void lobby() {
         bool busy = s.wire.open();
+        card(5, 93, 512, 305);
         if (!busy) {
-            button(22, 68, 235, 10, "CAPTAIN   /   Host", captain);
-            button(265, 68, 234, 11, "FIRST OFFICER   /   Join", !captain);
-            text(22, 129, info, info.find("FF 0") != string::npos ? mint : gold);
+            box(22, 112, 477, 36, slate, 10);
+            int x = captain ? 25 : 262;
+            box(x, 116, 234, 30, shadow, 8);
+            box(x, 115, 234, 30, paper, 8);
+            text(25, 135, "Captain", captain ? white : dim, 234, PanelFont::Medium, true);
+            text(262, 135, "First Officer", !captain ? white : dim, 234, PanelFont::Medium, true);
+            hit(22, 112, 238, 36, 10);
+            hit(260, 112, 239, 36, 11);
             if (captain) {
-                text(22, 172, "Listen on", dim);
-                button(155, 151, 242, 12, addresses.empty() ? "No private IPv4" : addresses[choice] + "    >",
-                       false, !addresses.empty());
-                button(407, 151, 92, 13, "Refresh");
-                text(22, 216, "Select the address your FO can reach over LAN or VPN.");
-                text(22, 246, "Share the address and one-time code privately.", dim);
+                caption(22, 178, "CONNECTION");
+                label(22, 211, "LAN or VPN");
+                button(146, 191, 241, 12,
+                       addresses.empty() ? "No private IPv4" : addresses.at(choice) + "    >", false,
+                       !addresses.empty());
+                button(398, 191, 101, 13, "Refresh");
+                text(22, 253, "Choose an address your first officer can reach.", dim);
+                text(22, 275, "The invitation includes a private key and expires in 5 minutes.", dim);
+                button(22, 308, 477, 3, "Host & copy invite", true, !addresses.empty());
+                text(22, 367, "Show a code instead", blue, 477, PanelFont::Medium, true);
+                if (!addresses.empty())
+                    hit(22, 344, 477, 34, 14);
+            } else if (!manual) {
+                label(22, 194, "Join the captain");
+                text(22, 227, "Copy the entire invitation from your private chat.", dim);
+                text(22, 250, "CrewLink reads it when you press Join from clipboard.", dim);
+                button(22, 308, 477, 4, "Join from clipboard", true);
+                text(22, 367, "Enter address and code manually", blue, 477, PanelFont::Medium, true);
+                hit(22, 344, 477, 34, 5);
             } else {
-                entry(149, 1, "Captain IPv4", ip);
-                entry(198, 2, "Pairing code", code);
-                text(22, 258, "32 characters (0-9, A-F). Tab changes fields.", dim);
+                entry(176, 1, "Captain IPv4", ip);
+                entry(223, 2, "Pairing code", code);
+                text(22, 285, "Use all 32 characters. Press Tab to switch fields.", dim);
+                button(22, 308, 477, 14, "Join flight", true, !ip.empty() && validCode(code));
+                text(22, 367, "Use clipboard instead", blue, 477, PanelFont::Medium, true);
+                hit(22, 344, 477, 34, 5);
             }
-            button(22, 284, 477, 14, captain ? "Host a flight" : "Join flight", true);
         } else {
-            text(22, 100, s.wire.listening() ? "Waiting for first officer" : "Checking link and aircraft...",
-                 mint);
-            text(22, 155, "CAPTAIN ADDRESS", dim);
-            text(235, 155, captain ? addresses[choice] : ip);
-            text(22, 198, "ONE-TIME CODE", dim);
-            text(22, 222, spaced(), mint, 472);
-            text(22, 247, "TCP 49777    /    Pairing expires after five minutes", dim);
-            button(22, 284, 477, 15, "Cancel");
+            caption(22, 133, "PRIVATE SESSION", blue);
+            text(22, 175, s.wire.listening() ? "Waiting for first officer" : "Checking the connection", white,
+                 477, PanelFont::Title);
+            label(22, 211, captain ? addresses.at(choice) : ip);
+            if (captain && !code.empty())
+                text(22, 245, spaced(), blue);
+            else
+                text(22, 245,
+                     inviteCopied ? "Invitation copied. Send it privately to your first officer."
+                                  : "Checking aircraft and plugin versions.",
+                     dim);
+            text(22, 281, "Pairing expires in 5 minutes. Keep xPilot offline.", dim);
+            button(22, 336, 477, 15, "Cancel pairing");
         }
-        box(22, 337, 477, 1, rule);
-        text(22, 365, "PREFLIGHT", gold);
-        text(22, 391, "Park at the same stand. Match aircraft, build, load and systems.");
-        text(22, 414, "Pair offline before connecting xPilot. Use separate licenses.", dim);
+        caption(8, 432, "AIRCRAFT");
+        label(8, 459, info, white, 504);
+        text(8, 483, "Use the same aircraft, build and stand on both computers.", dim, 501);
     }
     void bar(int x, int y, int w, float v, bool center) {
-        box(x, y, w, 6, rule);
-        int p = int((w - 4) * std::clamp(center ? .5f + .5f * v : v, 0.f, 1.f));
+        box(x, y, w, 5, slate, 2);
+        int p = int((w - 6) * std::clamp(center ? .5f + .5f * v : v, 0.f, 1.f));
         if (center)
-            box(x + w / 2, y - 2, 1, 10, dim);
-        box(x + (center ? p : 0), y, center ? 4 : p + 2, 6, mint);
+            box(x + w / 2, y - 2, 1, 9, muted);
+        if (!center)
+            box(x, y, p + 3, 5, blue, 2);
+        box(x + p, y - 2, 8, 9, blue, 4);
     }
     void flight() {
         auto t = now();
@@ -312,7 +448,10 @@ struct App {
             text(x, 194, j == 3 && s.profile.engineCount() == 1 ? "THR" : labels[j], dim);
             bar(x, 204, 87, j < 3 ? m.stick[j] : m.thrust[j - 3], j < 3);
         }
-        text(22, 242, "CREW ACTIVITY", dim);
+        box(22, 225, 477, 1, rule);
+        caption(22, 248, "CREW ACTIVITY");
+        if (s.history.empty())
+            text(22, 285, "Cockpit actions will appear here.", dim);
         for (int i = 0; i < 4 && i < int(s.history.size()); i++) {
             const auto &e = s.history[i];
             text(22, 268 + 22 * i, e.message, i == 0 ? mint : white, 370);
@@ -476,37 +615,226 @@ struct App {
         text(22, 273, "Can disable equipment. Reset manually in each aircraft.", gold);
         bool on = (sim.training.consent & ExtraSystems::Pulls) != 0;
         bool shared = (peer.consent & ExtraSystems::Pulls) != 0;
-        button(
-            22, 292, 240, 57, string("FF breaker pulls / ") + (on ? (shared ? "ON" : "WAITING") : "OFF"), on,
-            on || (s.live(now()) && s.practice() && local.parked && peer.parked && fo.pairedPulls(cap) > 0));
+        toggle(22, 292, 360, 57, "FF breaker pulls", on, shared,
+               on ||
+                   (s.live(now()) && s.practice() && local.parked && peer.parked && fo.pairedPulls(cap) > 0));
         text(22, 353,
              sim.training.cb.result.empty() ? "Check each breaker and its system in FF."
                                             : sim.training.cb.result,
              dim, 475);
     }
-    void ffFaults() {
+    bool timing = false, showKeys = false;
+    int modePage = -1;
+    void pairTabs(const string &a, const string &b, bool second, int id) {
+        box(22, 105, 477, 34, slate, 9);
+        box(second ? 262 : 25, 108, 234, 28, paper, 7);
+        text(25, 127, a, second ? dim : white, 234, PanelFont::Medium, true);
+        text(262, 127, b, second ? white : dim, 234, PanelFont::Medium, true);
+        hit(22, 105, 238, 34, id);
+        hit(260, 105, 239, 34, id + 1);
+    }
+    void timerAction(bool verify = false) {
         auto t = now();
+        check(s.timerWindow(t), "Park both FF aircraft with xPilot offline");
+        char file[512]{}, path[4096]{};
+        XPLMGetNthAircraftModel(0, file, path);
+        auto root = std::filesystem::u8path(path).parent_path();
+        auto plane = aircraft();
+        check(plane.model == s.me.model && plane.version == s.me.version, "Aircraft changed");
+        try {
+            if (s.host) {
+                s.timers.offer(FFTimers::read(root, s.me), t);
+                say("Sharing saved FF timer values with the FO");
+            } else {
+                check(s.timers.ready(t), "Ask the captain to send timers first");
+                if (verify) {
+                    auto local = FFTimers::read(root, s.me);
+                    auto n = local.within(s.timers.layout, s.timers.times, 5000000);
+                    s.timers.comparison = std::to_string(n) + " of " + std::to_string(local.times.size()) +
+                                          " saved times within 5 s";
+                    return;
+                }
+                FFTimers::makeCopy(root, s.me, s.timers.layout, s.timers.times);
+                s.timers = {};
+                say("CLTIMERS saved. Disconnect before loading in FF.");
+            }
+        } catch (const std::filesystem::filesystem_error &) {
+            throw std::runtime_error("Check FF situation folder access");
+        }
+    }
+    void ffFaults() {
+        double t = now();
         bool enabled = s.live(t) && s.practice();
-        text(22, 125, "FF FAILURE SCENARIOS   /   OFFLINE", mint);
-        text(22, 148, "Save the same native FF scenario on both EFBs.", dim);
-        button(22, 159, 224, 54, "Compare saved files", false, enabled);
-        button(259, 159, 240, 55, "5 s ACTIVATE cue / CAPT", false,
+        pairTabs("Scenarios", "Random timers", timing, 60);
+        if (timing) {
+            label(22, 168, "Shared countdowns in a separate FF situation");
+            text(22, 193, "1. Both save a fresh, fault-free CLCHECK in FF Situations.", dim);
+            text(22, 216, "2. Captain sends the saved times. FO saves a new local copy.", dim);
+            text(22, 239, "3. Disconnect. Load CLCHECK and CLTIMERS together, then pair.", dim);
+            box(22, 255, 477, 1, rule);
+            bool ready = s.timers.ready(t);
+            string state = !s.timerWindow(t) ? "Both park, set brakes and disconnect xPilot"
+                           : ready           ? std::to_string(s.timers.total) + " saved timers / " +
+                                         std::to_string(int(90 - (t - s.timers.started))) + " s left"
+                           : s.host ? "Send times only. No other situation files are shared."
+                                    : "Waiting for the captain's saved timers";
+            if (ready && !s.timers.comparison.empty())
+                state = s.timers.comparison;
+            text(22, 280, state, ready ? blue : dim, 475);
+            if (s.host)
+                button(22, 299, 477, 62, "Send CLCHECK timers", true,
+                       s.timerWindow(t) && t - s.timers.started >= 3);
+            else {
+                button(22, 299, 190, 73, "Check saved times", false, s.timerWindow(t) && ready);
+                button(223, 299, 276, 62, "Create local CLTIMERS copy", true, s.timerWindow(t) && ready);
+            }
+            text(22, 357, "Experimental. FF controls when each failure actually occurs.", gold, 477);
+            text(22, 378, "This does not mirror new failures in flight.", dim, 477);
+            return;
+        }
+        label(22, 168, "1   Save the same scenario on both EFBs");
+        button(22, 181, 226, 54, "Compare saved files", false, enabled);
+        button(259, 181, 240, 55, "5 s ACTIVATE cue / CAPT", true,
                s.host && s.scenarioMatches(t) && s.activateAt + 8 < t);
         auto cue = s.drillCue(t);
-        text(22, 211, !cue.empty() ? cue : s.scenario.result(FFCheck::Scenario, t),
-             s.scenarioMatches(t) ? mint : gold, 475);
-        text(22, 233, "Both press ACTIVATE in FF. The cue cannot trigger a failure.", dim, 475);
-        box(22, 249, 477, 1, rule);
-        text(22, 272, "FF SAVED STATES   /   MANUAL CHECK", mint);
-        text(22, 294, "In FF Situations, save a fresh CLCHECK on each aircraft.", dim);
-        button(22, 306, 224, 56, "Compare CLCHECK", false, enabled);
-        text(260, 326, "Reads saved failure flags only", dim, 237);
-        text(22, 361, enabled ? s.snapshot.result(FFCheck::Snapshot, t) : "Offline connection required",
+        text(22, 235, !cue.empty() ? cue : s.scenario.result(FFCheck::Scenario, t),
+             s.scenarioMatches(t) ? mint : dim, 475);
+        text(22, 256, "Both pilots press ACTIVATE on their EFB at the cue.", dim, 475);
+        box(22, 273, 477, 1, rule);
+        label(22, 300, "2   Check the result");
+        text(22, 323, "Save a fresh CLCHECK in FF Situations on each aircraft.", dim, 475);
+        button(22, 340, 171, 56, "Compare CLCHECK", false, enabled);
+        text(205, 360, enabled ? s.snapshot.result(FFCheck::Snapshot, t) : "Disconnect xPilot first",
              s.snapshot.fresh(t) && s.snapshot.local.id == s.snapshot.peer.id &&
                      s.snapshot.local.states == s.snapshot.peer.states
                  ? mint
-                 : gold,
-             475);
+                 : dim,
+             294);
+    }
+    void routes() {
+        auto &plan = s.route.plan;
+        bool ready = s.live(now());
+        caption(22, 127, "SIMBRIEF");
+        label(22, 155, "Using the aircraft CDU");
+        text(22, 179, "Retrieve the same briefing in both EFBs. Press REQUEST once.", dim);
+        text(22, 201, "Wait for LOAD on both CDUs, then check the route before EXEC.", dim);
+        box(22, 220, 477, 1, rule);
+        caption(22, 247, "SHARE AN EXPORTED .FMS FILE");
+        text(22, 273,
+             s.host && preview.ready() ? preview.summary()
+             : plan.ready()            ? plan.summary()
+             : s.host                  ? "Preview the newest file in Output / FMS plans."
+                                       : "Waiting for a route from the captain.",
+             white, 475);
+        if (s.host) {
+            button(22, 290, 225, 70, "Preview latest .fms", false, ready);
+            button(259, 290, 240, 71, "Share previewed route", true, ready && preview.ready());
+        } else
+            button(22, 290, 477, 72, "Save shared route", true, ready && plan.ready() && !s.route.confirmed);
+        text(22, 361,
+             plan.ready()
+                 ? "CO ROUTE    " + plan.id + (s.route.confirmed ? "     Both saved" : "     Pending")
+                 : "The crew chooses when to load the flight plan.",
+             plan.ready() ? mint : dim, 475);
+    }
+    void modes() {
+        auto &cap = s.host ? s.motion.deck : s.other.deck;
+        auto &fo = s.host ? s.other.deck : s.motion.deck;
+        size_t total = cap.modes.size() + cap.lamps.size();
+        caption(22, 163, "INDICATION");
+        caption(231, 163, "CAPTAIN");
+        caption(338, 163, "FIRST OFFICER");
+        auto status = [](unsigned v, bool lamp) {
+            return v == unknown ? string("--")
+                   : lamp       ? (v ? string("Lit") : string("Off"))
+                                : std::to_string(v);
+        };
+        for (int row = 0; row < 7; ++row) {
+            size_t i = 7 * modePage + row;
+            if (i >= total)
+                break;
+            bool lamp = i >= cap.modes.size();
+            size_t j = lamp ? i - cap.modes.size() : i;
+            int y = 186 + 22 * row;
+            auto a = lamp ? cap.lamps[j] : cap.modes[j], b = lamp ? fo.lamps[j] : fo.modes[j];
+            Color color = a == unknown || b == unknown || !s.live(now()) ? dim : a == b ? white : gold;
+            text(22, y, lamp ? string("MCP / ") + lampNames[j] : modeNames[j], dim, 204);
+            label(231, y, status(a, lamp), color);
+            label(338, y, status(b, lamp), color);
+        }
+        text(22, 340, "Raw simulator codes and FF lamps. A dash means unavailable.", dim, 477);
+        button(22, 352, 120, 75, "Previous", false, modePage > 0);
+        text(145, 372, std::to_string(modePage + 1) + " of " + std::to_string((total + 6) / 7), dim, 230,
+             PanelFont::Medium, true);
+        button(379, 352, 120, 76, "Next", false, size_t(modePage + 1) * 7 < total);
+    }
+    void autopilot() {
+        box(22, 105, 477, 34, slate, 9);
+        int active = modePage >= 0 ? 1 : showKeys ? 2 : 0;
+        const char *tabs[] = {"Targets", "Modes & lamps", "MCP keypad"};
+        int ids[] = {63, 74, 64};
+        for (int i = 0; i < 3; ++i) {
+            int x = 25 + i * 157;
+            if (active == i)
+                box(x, 108, 157, 28, paper, 7);
+            text(x, 127, tabs[i], active == i ? white : dim, 157, PanelFont::Medium, true);
+            hit(x, 105, 157, 34, ids[i]);
+        }
+        if (modePage >= 0)
+            return modes();
+        const bool live = s.live(now());
+        if (showKeys) {
+            for (int i = 0; i < 24; ++i) {
+                button(22 + i % 4 * 121, 150 + i / 4 * 38, 114, 1000 + i, s.buttons[i].label.substr(4), false,
+                       live && s.allowed(s.key(i)));
+            }
+            return;
+        }
+        const auto &cap = s.host ? s.motion : s.other, &fo = s.host ? s.other : s.motion;
+        caption(22, 169, "SELECTOR");
+        caption(148, 169, "CAPTAIN");
+        caption(270, 169, "FIRST OFFICER");
+        caption(414, 169, "STATUS");
+        auto val = [](const Motion &m, int i) {
+            if (!m.deck.available(i) || !validDial(i, m.dials[i], m.deck.mach()))
+                return string("--");
+            char buf[20];
+            snprintf(buf, sizeof buf, (i == 2 && m.deck.mach()) ? "%.3f" : "%.0f", m.dials[i]);
+            return string(buf);
+        };
+        for (int i = 0; i < 4; ++i) {
+            int y = 194 + i * 25;
+            auto x = val(cap, i), z = val(fo, i);
+            bool read = live && cap.deck.commonUnits(i, fo.deck) && x != "--" && z != "--";
+            bool same =
+                read && std::abs(dialError(i, cap.dials[i], fo.dials[i])) <= tolerance(i, cap.deck.mach());
+            text(22, y, i == 2 && cap.deck.mach() ? "Mach" : knobNames[i], dim);
+            label(148, y, x);
+            label(270, y, z);
+            text(414, y, !read ? "--" : same ? "Match" : "Check", !read ? dim : same ? mint : gold, 83);
+        }
+        box(22, 283, 477, 1, rule);
+        unsigned shared = 0, disagree = 0;
+        auto compare = [&](const auto &a, const auto &b) {
+            for (size_t i = 0; i < a.size(); ++i)
+                if (a[i] != unknown && b[i] != unknown) {
+                    ++shared;
+                    disagree += unsigned(a[i] != b[i]);
+                }
+        };
+        compare(cap.deck.lamps, fo.deck.lamps);
+        compare(cap.deck.modes, fo.deck.modes);
+        text(22, 309,
+             std::to_string(shared) + " modes and lamps compared     /     " + std::to_string(disagree) +
+                 " differences",
+             disagree ? gold : dim);
+        text(22, 332,
+             !sim.mcpAlert.empty() ? sim.mcpAlert : "Verify the active and armed modes on both PFDs.",
+             sim.mcpAlert.empty() ? dim : gold, 475);
+        button(22, 349, 212, 66, "Match targets / CAPT", false, s.host && live && !s.handingOver());
+        bool on = (sim.training.consent & ExtraSystems::Align) != 0;
+        toggle(256, 349, 242, 65, "Auto align", on, (s.other.extra.consent & ExtraSystems::Align) != 0,
+               on || s.timerWindow(now()));
     }
     void systems() {
         auto &mine = s.motion.extra;
@@ -556,8 +884,7 @@ struct App {
         bool ready = s.live(now()) && s.practice() && mine.parked && other.parked;
         auto toggle = [&](int x, int id, uint8_t flag, string label) {
             bool on = (sim.training.consent & flag) != 0;
-            string state = on ? (paired & flag ? "ON" : "WAITING") : "OFF";
-            button(x, 302, 230, id, label + "  /  " + state, on, ready || on);
+            this->toggle(x, 302, 230, id, label, on, (paired & flag) != 0, ready || on);
         };
         toggle(22, 52, ExtraSystems::Ground, "GPU + chocks");
         toggle(269, 53, ExtraSystems::Faults, "XP failures");
@@ -579,13 +906,9 @@ struct App {
         if (!s.profile.ff())
             return aircraftPad();
         bool ready = s.live(now());
-        if (page == 1) {
-            for (int i = 0; i < 24; i++) {
-                int x = 22 + i % 4 * 121, y = 116 + i / 4 * 42;
-                auto name = s.buttons[i].label.substr(4);
-                button(x, y, 114, 1000 + i, name, false, ready && s.allowed(s.key(i)));
-            }
-        } else {
+        if (page == 1)
+            return autopilot();
+        {
             for (int i = 0; i < 3; i++)
                 button(22 + 161 * i, 110, 154, 30 + i, string("CDU ") + ("LRB"[i]), i == cdu);
             int n = 0;
@@ -610,8 +933,8 @@ struct App {
         text(22, 216, networkWarning(c, f), gold);
         for (unsigned i = 0; i < 5; i++) {
             text(22 + 241 * (i % 2), 252 + 24 * (i / 2),
-                 s.allowed(i) ? valueLabel(s.specs[i], float(sim.values[i].get()))
-                              : s.specs[i].label + " unavailable");
+                 i < sim.values.size() && s.allowed(i) ? valueLabel(s.specs[i], float(sim.values[i].get()))
+                                                       : s.specs[i].label + " unavailable");
         }
         text(22, 333, s.pttStatus(), s.radio.keyed ? mint : gold, 300);
         const int tx = int(sim.ref("sim/cockpit/switches/audio_panel_out").get());
@@ -628,8 +951,7 @@ struct App {
         auto angle = roll * 1.42;
         auto segment = [&](double x, double y, double dx, double dy, Color color) {
             const double h = 1.45 / std::hypot(dx, dy);
-            glColor4f(color.r, color.g, color.b, 1);
-            glBegin(GL_QUADS);
+            shape(color);
             auto point = [&](double u, double v) {
                 glVertex2i(left + 359 + int(std::lround(u * std::cos(angle) - v * std::sin(angle))),
                            top - 17 - int(std::lround(u * std::sin(angle) + v * std::cos(angle))));
@@ -651,14 +973,16 @@ struct App {
         box(371, 16 + int(std::round(10 * pitch)), 6, 3, gold);
     }
     void drawBanner() {
+        ox = oy = 0;
+        font.prepare();
         int bottom, right;
         XPLMGetWindowGeometry(banner, &left, &top, &right, &bottom);
         auto time = now();
         if (!s.active || (time < until && s.live(time) && !s.radio.held && !s.radio.remoteKeyed &&
                           !s.handingOver() && s.pf.requestedUntil <= time)) {
-            box(0, 0, 385, 34, bg);
+            box(0, 0, 385, 34, bg, 9);
             box(0, 0, 4, 34, mint);
-            text(12, 22, error, white, 360);
+            text(12, 22, mini && time >= until ? "CrewLink 777   /   Click to reopen" : error, white, 360);
             return;
         }
         bool waiting = captain && !s.pf.fo && s.pf.requestedUntil > time;
@@ -675,7 +999,7 @@ struct App {
             activity = "FO requests control / confirm to give";
         if (!s.live(time))
             activity = "Sync suspended / check link or pause";
-        box(0, 0, 385, 34, bg);
+        box(0, 0, 385, 34, bg, 9);
         box(0, 0, 4, 34, s.live(time) ? mint : gold);
         text(13, 22, s.handingOver() ? "PENDING" : s.pf.fo ? "PF   FO" : "PF   CAPT", mint, 85);
         bool monitoring = s.live(time) && !s.flying();
@@ -684,48 +1008,233 @@ struct App {
         if (monitoring)
             yoke(s.other.stick[1], s.other.stick[0]);
     }
+    void symbol(int x, int y, int n, Color c, Color fill) {
+        auto stroke = [&](int a, int b, int e, int f) { line(x + a, y + b, x + e, y + f, c); };
+        auto outline = [&](int a, int b, int w, int h, int r) {
+            box(x + a, y + b, w, h, c, r);
+            box(x + a + 2, y + b + 2, w - 4, h - 4, fill, std::max(0, r - 2));
+        };
+        if (n == 0) {
+            planeMark(x - 2, y - 2, 22, c);
+            return;
+        }
+        if (n == 1) {
+            outline(1, 1, 16, 16, 8);
+            stroke(9, 5, 9, 9);
+            stroke(9, 9, 14, 9);
+            return;
+        }
+        if (n == 2) {
+            outline(2, 0, 14, 18, 3);
+            for (int i = 0; i < 6; ++i)
+                box(x + 5 + i % 3 * 3, y + 9 + i / 3 * 3, 2, 2, c);
+            stroke(5, 5, 13, 5);
+            return;
+        }
+        if (n == 3) {
+            box(x + 6, y, 6, 11, c, 3);
+            stroke(2, 7, 4, 12);
+            stroke(4, 12, 9, 14);
+            stroke(9, 14, 14, 12);
+            stroke(14, 12, 16, 7);
+            stroke(9, 14, 9, 18);
+            return;
+        }
+        if (n == 4) {
+            outline(0, 4, 18, 13, 3);
+            stroke(5, 4, 6, 1);
+            stroke(6, 1, 12, 1);
+            stroke(12, 1, 13, 4);
+            stroke(5, 8, 13, 8);
+            return;
+        }
+        if (n == 5) {
+            for (int j = 0; j < 3; ++j) {
+                int py = 3 + j * 6;
+                stroke(1, py, 17, py);
+                box(x + (j == 1 ? 9 : 4), y + py - 2, 4, 5, c, 2);
+            }
+            return;
+        }
+        if (n == 6) {
+            stroke(0, 10, 4, 10);
+            stroke(4, 10, 7, 3);
+            stroke(7, 3, 11, 16);
+            stroke(11, 16, 14, 9);
+            stroke(14, 9, 18, 9);
+            return;
+        }
+        if (n == 7) {
+            stroke(1, 16, 9, 2);
+            stroke(9, 2, 17, 16);
+            stroke(1, 16, 17, 16);
+            stroke(9, 7, 9, 11);
+            box(x + 8, y + 12, 2, 2, c);
+            return;
+        }
+        if (n == 8) {
+            stroke(6, 1, 6, 6);
+            stroke(12, 1, 12, 6);
+            outline(2, 5, 14, 9, 3);
+            stroke(9, 14, 9, 18);
+            return;
+        }
+        outline(0, 11, 7, 7, 3);
+        outline(11, 0, 7, 7, 3);
+        stroke(4, 12, 14, 6);
+    }
+    void nav(int n, int y, const string &name) {
+        bool selected = page == n;
+        Color fill = selected ? blue : side;
+        if (selected)
+            box(10, y, 164, 31, fill, 8);
+        symbol(21, y + 6, n, selected ? paper : blue, fill);
+        text(50, y + 20, name, selected ? paper : white, 120, selected ? PanelFont::Medium : PanelFont::Body);
+        hit(10, y, 164, 31, 40 + n);
+    }
     void draw() {
         int b, r;
         XPLMGetWindowGeometry(win, &left, &top, &r, &b);
+        ox = oy = 0;
         boxes.clear();
-        box(0, 0, W, H, bg);
-        box(0, 0, W, 49, slate);
-        box(0, 0, 5, 49, mint);
-        text(22, 30, "CREWLINK   /   777", white);
+        font.prepare();
+        box(0, 0, W, H, muted, 17);
+        box(1, 1, W - 2, H - 2, bg, 16);
+        box(1, 1, 183, H - 2, side, 16);
+        box(158, 1, 26, H - 2, side);
+        box(184, 1, 1, H - 2, rule);
+        Color dots[] = {Color{1, .36f, .33f}, Color{1, .74f, .19f}, Color{.16f, .79f, .25f}};
+        for (int i = 0; i < 3; ++i) {
+            int x = 17 + 21 * i;
+            box(x, 19, 13, 13, dots[i], 7);
+            hit(x - 3, 16, 19, 19, 80 + i);
+        }
+        box(17, 51, 34, 34, blue, 9);
+        planeMark(18, 52, 32, paper);
+        label(61, 65, "CrewLink 777", white, 117);
+        caption(61, 81, "0.6   ALPHA", dim, 116);
+        bool ff = s.profile.ff();
+        const char *titles[] = {"Overview",
+                                ff ? "Autopilot" : "Controls",
+                                ff ? "CDU" : "Shared controls",
+                                "VATSIM",
+                                "Weight & fuel",
+                                "Shared controls",
+                                "X-Plane training",
+                                "FF failures",
+                                "Circuit breakers",
+                                "Flight plan"};
+        string title = s.active ? titles[page] : (s.wire.open() ? "Pairing" : "Connect your crew");
+        text(208, 42, title, white, 306, PanelFont::Title);
+        bool connected = s.live(now());
+        Color statusColor = connected ? mint : !s.wire.open() && !s.active ? dim : gold;
+        string state = connected       ? "Connected"
+                       : s.active      ? "Suspended"
+                       : s.wire.open() ? "Pairing"
+                                       : "Offline";
+        box(598, 21, 108, 28, connected ? softGreen : slate, 14);
+        box(610, 31, 8, 8, statusColor, 4);
+        text(625, 40, state, statusColor, 78, PanelFont::Medium);
         if (s.active) {
-            char str[96];
-            snprintf(str, sizeof str, "%s    %s    %d ms RTT    %d ms jitter", captain ? "CAPT" : "FO",
-                     s.me.model.c_str(), int(s.clock.rtt * 1000), int(s.clock.jitter * 1000));
-            text(195, 30, str, s.live(now()) ? mint : gold);
-            const char *tabs[] = {"Flight", s.profile.ff() ? "MCP" : "Controls",
-                                  s.profile.ff() ? "CDU" : "Coverage", "VATSIM", "Weight"};
-            for (int j = 0; j < 5; j++)
-                button(22 + 97 * j, 63, 89, 40 + j, tabs[j], page == j);
+            caption(19, 113, "FLIGHT DECK");
+            nav(0, 121, titles[0]);
+            nav(1, 154, titles[1]);
+            if (ff)
+                nav(2, 187, titles[2]);
+            nav(9, ff ? 220 : 187, titles[9]);
+            nav(4, ff ? 253 : 220, titles[4]);
+            nav(3, ff ? 286 : 253, titles[3]);
+            nav(ff ? 5 : 2, ff ? 319 : 286, titles[5]);
+            caption(19, 375, "TRAINING");
+            if (ff) {
+                nav(7, 384, titles[7]);
+                nav(8, 417, "Breakers");
+            }
+            nav(6, ff ? 450 : 384, "X-Plane");
+            char status[128];
+            snprintf(status, sizeof status,
+                     "%s    /    %s    /    XP %d    /    %d ms RTT    /    %d ms jitter",
+                     captain ? "Captain" : "First Officer", s.me.model.c_str(), s.me.xp,
+                     int(s.clock.rtt * 1000), int(s.clock.jitter * 1000));
+            text(208, 68, status, dim, 506);
+            ox = 200;
+            card(5, 93, 512, 305);
             if (page == 0)
                 flight();
             else if (page == 4)
                 weight();
             else if (page == 3)
                 radios();
+            else if (page == 9)
+                routes();
             else
                 pad();
-            if (s.profile.ff())
-                button(22, 388, 148, 22, "Seat view");
+            if (page == 0) {
+                toggle(8, 410, 218, 67, "Activity strip", showFeed, true, true);
+                if (ff)
+                    button(350, 410, 164, 22, "Move to my seat");
+            } else if (page == 3) {
+                toggle(8, 410, 298, 68, "Share xPilot callsign", s.shareCallsign, true, true);
+            } else if (page == 5 || (!ff && page == 2)) {
+                button(8, 410, 240, 69, "Write report to Log.txt");
+            } else if (page == 1 && ff) {
+                text(8, 430, "To enable Auto align, park both aircraft and disconnect xPilot.", dim, 509);
+            } else if (page == 7 || page == 6 || page == 8) {
+                text(8, 430,
+                     !s.practice() ? "Disconnect xPilot on both sides for training."
+                     : page == 7   ? "FF training is separate from X-Plane failures."
+                                   : "Only enable training options you both want to use.",
+                     dim, 504);
+            } else
+                text(8, 430, "You can close this panel and use the 3D cockpit.", dim, 502);
+            box(6, 452, 510, 1, rule);
+            if (page != 0 && ff)
+                button(8, 466, 157, 22, "Seat view");
             else
-                button(22, 388, 148, 42, "Coverage");
-            button(185, 388, 148, 23, "Hide panel");
-            button(349, 388, 150, 15, "Disconnect");
+                label(8, 486, s.pf.fo ? "FO flying" : "Captain flying", mint, 155);
+            button(181, 466, 157, 23, "Hide panel");
+            button(356, 466, 158, 15, "Disconnect");
         } else {
-            text(348, 30, "0.5    /    TEST BUILD", dim);
+            caption(19, 130, "BEFORE PAIRING");
+            const char *steps[] = {"Park together", "Match aircraft", "Keep xPilot offline"};
+            const char *helper[] = {"Set parking brakes", "Same model and build", "Connect after pairing"};
+            for (int i = 0; i < 3; ++i) {
+                int y = 149 + i * 74;
+                box(17, y, 23, 23, softBlue, 11);
+                text(17, y + 16, std::to_string(i + 1), blue, 23, PanelFont::Medium, true);
+                label(46, y + 16, steps[i], white, 134);
+                text(19, y + 41, helper[i], dim, 159);
+            }
+            box(17, 421, 148, 1, rule);
+            label(18, 451, "Direct connection", white, 157);
+            text(18, 475, "LAN or private VPN", dim, 157);
+            text(208, 68, "Choose your seat to start a private flight.", dim, 480);
+            ox = 200;
             lobby();
         }
-        if (now() < until) {
-            box(0, 0, W, 49, slate);
-            text(22, 30, error, gold);
+        ox = oy = 0;
+        if (now() < until && !error.empty()) {
+            box(200, 50, 520, 33, softBlue, 8);
+            text(209, 71, error, blue, 503, PanelFont::Medium);
         }
     }
     void click(int id) {
-        if (s.wire.open() && id < 15)
+        if (id == 80 || id == 81 || id == 23) {
+            select(0);
+            mini = id == 81;
+            XPLMSetWindowIsVisible(win, 0);
+            if (mini)
+                XPLMSetWindowIsVisible(banner, 1);
+            return;
+        }
+        if (id == 82) {
+            int l, b, r, t;
+            XPLMGetScreenBoundsGlobal(&l, &t, &r, &b);
+            int x = l + std::max(0, (r - l - W) / 2), y = t - std::max(0, (t - b - H) / 2);
+            XPLMSetWindowGeometry(win, x, y, x + W, y - H);
+            return;
+        }
+        if ((s.wire.open() || s.active) && id < 15)
             return;
         if (!s.active && id > 15)
             return;
@@ -734,7 +1243,28 @@ struct App {
             return;
         }
         select(0);
-        if (id == 10 || id == 11) {
+        if (id == 3) {
+            check(captain && choice < addresses.size(), "Choose a private IPv4");
+            connect();
+            inviteCopied = copyInvitation(invitation(addresses[choice], code));
+            if (inviteCopied)
+                wipe(code);
+            else
+                say("Clipboard unavailable. Send the code privately.");
+        } else if (id == 4) {
+            auto v = parseInvite(pasteInvitation());
+            captain = false;
+            ip = v.first;
+            code = std::move(v.second);
+            connect();
+            wipe(code);
+        } else if (id == 5) {
+            manual = !manual;
+            if (manual)
+                select(1);
+        } else if (id == 10 || id == 11) {
+            manual = false;
+            wipe(code);
             captain = id == 10;
             status();
         } else if (id == 12 && !addresses.empty())
@@ -753,11 +1283,9 @@ struct App {
             check(head.writable && !Ref("sim/graphics/view/view_is_external").get(),
                   "Select a 3D cockpit view first");
             head.set(captain ? -.54 : .57);
-        } else if (id == 23)
-            XPLMSetWindowIsVisible(win, 0);
-        else if (id >= 30 && id <= 32)
+        } else if (id >= 30 && id <= 32)
             cdu = id - 30;
-        else if (id >= 40 && id <= 44)
+        else if (id >= 40 && id <= 49)
             page = id - 40;
         else if (id == 50 && firstButton >= 20)
             firstButton -= 20;
@@ -771,7 +1299,28 @@ struct App {
             sim.training.toggle(s, ExtraSystems::Pulls, now());
         else if (id == 52 || id == 53)
             sim.training.toggle(s, id == 52 ? ExtraSystems::Ground : ExtraSystems::Faults, now());
-        else if (id >= 1000 && s.live(now())) {
+        else if (id == 60 || id == 61)
+            timing = id == 61;
+        else if (id == 62)
+            timerAction();
+        else if (id == 63 || id == 64) {
+            modePage = -1;
+            showKeys = id == 64;
+        } else if (id == 73)
+            timerAction(true);
+        else if (id == 74)
+            modePage = 0;
+        else if (id == 75 && modePage > 0)
+            --modePage;
+        else if (id == 76 && modePage >= 0 &&
+                 size_t(modePage + 1) * 7 < std::size(modePaths) + std::size(lampNames))
+            ++modePage;
+        else if (id == 65)
+            sim.training.toggle(s, ExtraSystems::Align, now());
+        else if (id >= 66 && id <= 72) {
+            static constexpr uintptr_t items[]{17, 6, 15, 8, 10, 11, 12};
+            ::menu(nullptr, reinterpret_cast<void *>(items[id - 66]));
+        } else if (id >= 1000 && s.live(now())) {
             unsigned i = id - 1000;
             if (s.allowed(s.key(i))) {
                 auto prompt = sim.prompt(i);
@@ -813,16 +1362,40 @@ void draw(XPLMWindowID, void *) {
     }
 }
 int mouse(XPLMWindowID, int x, int y, XPLMMouseStatus state, void *) {
+    if (!a)
+        return 0;
+    if (state == xplm_MouseUp) {
+        a->dragging = false;
+        return 1;
+    }
+    if (state == xplm_MouseDrag) {
+        if (a->dragging) {
+            int l, t, r, b;
+            XPLMGetScreenBoundsGlobal(&l, &t, &r, &b);
+            int x0 = std::clamp(x - a->dragX, l, std::max(l, r - W));
+            int y0 = std::clamp(y + a->dragY, std::min(t, b + H), t);
+            XPLMSetWindowGeometry(a->win, x0, y0, x0 + W, y0 - H);
+        }
+        return 1;
+    }
     if (state != xplm_MouseDown)
         return 1;
     try {
-        x -= a->left;
-        y = a->top - y;
+        a->dragging = false;
+        int l, t, r, b;
+        XPLMGetWindowGeometry(a->win, &l, &t, &r, &b);
+        x -= l;
+        y = t - y;
         for (auto b : a->boxes)
             if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) {
                 a->click(b.id);
                 return 1;
             }
+        if (y >= 0 && y < 50) {
+            a->dragging = true;
+            a->dragX = x;
+            a->dragY = y;
+        }
         a->select(0);
     } catch (const std::exception &e) {
         a->say(e.what());
@@ -971,6 +1544,7 @@ void menu(void *, void *arg) {
             }
             wipe(a->code);
             XPLMSetWindowIsVisible(a->win, 0);
+            a->inviteCopied = true;
             a->say("Invite copied / send privately to FO");
         }
     } catch (const std::exception &e) {
@@ -991,12 +1565,12 @@ PLUGIN_API int XPluginStart(char *name, char *sig, char *desc) {
         w.structSize = sizeof w;
         int l, b, r, t;
         XPLMGetScreenBoundsGlobal(&l, &t, &r, &b);
-        w.left = l + 55;
-        w.top = t - 90;
+        w.left = l + std::max(0, std::min(55, r - l - W));
+        w.top = t - std::max(0, std::min(90, t - b - H));
         w.right = w.left + W;
         w.bottom = w.top - H;
         w.layer = xplm_WindowLayerFloatingWindows;
-        w.decorateAsFloatingWindow = xplm_WindowDecorationRoundRectangle;
+        w.decorateAsFloatingWindow = xplm_WindowDecorationNone;
         w.drawWindowFunc = draw;
         w.handleMouseClickFunc = mouse;
         w.handleKeyFunc = key;
@@ -1024,6 +1598,8 @@ PLUGIN_API int XPluginStart(char *name, char *sig, char *desc) {
         };
         w.handleMouseClickFunc = [](XPLMWindowID, int, int, XPLMMouseStatus state, void *) {
             if (state == xplm_MouseDown) {
+                a->mini = false;
+                XPLMSetWindowIsVisible(a->banner, 0);
                 XPLMSetWindowIsVisible(a->win, 1);
                 XPLMBringWindowToFront(a->win);
             }

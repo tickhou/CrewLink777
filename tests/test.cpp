@@ -211,6 +211,92 @@ void unit() {
     auto stamp = FFCheck::scenarios(album);
     std::ofstream(collection / "createdFailureScenarios.txt") << "; other time\nTest event\n";
     expect(FFCheck::scenarios(album).id == stamp.id, "Scenario comparison ignores local timestamps");
+    Identity savedPlane{"B77W", "020613", 12};
+    Bytes list;
+    auto row = [](int i) {
+        return "class>num=1.000000\r\ninfo>str=Unit " + std::to_string(i) +
+               "\r\nstate>num=0.000000\r\ntime>num=" + std::to_string(100 + i) + ".012345\r\n";
+    };
+    for (int i = 1; i <= 1225; i++)
+        list += "[failList/" + std::to_string(i) + "]\r\n" + row(i) + "\r\n";
+    auto put = [&](string file, Bytes b) {
+        std::ofstream stream(slot / file, std::ios::binary);
+        stream << b;
+    };
+    put("failures.state.ini", list);
+    put("mcp.state.ini", "[mcp/fail]\r\n" + row(30));
+    put("afds.state.ini", "version=0\r\n");
+    put("engines.state.ini", "mock\r\n");
+    put("private.txt", "local marker");
+    auto sampleTimers = FFTimers::read(album, savedPlane);
+    expect(sampleTimers.times.size() == 1225 && sampleTimers.times[29] == 130012345,
+           "Native timer precision");
+    auto native = sampleTimers;
+    for (auto &v : native.times)
+        v += 123456;
+    expect(sampleTimers.within(native.layout, native.times, 5000000) == 1225 &&
+               sampleTimers.within(native.layout, native.times, 0) == 0,
+           "Post-load saved timer comparison");
+    TimerShare outTimers, inTimers;
+    outTimers.offer(native, 10);
+    int chunks = 0;
+    while (true) {
+        auto packet = outTimers.next(10);
+        if (packet.empty())
+            break;
+        expect(packet.size() < 4000 && packet.find("Unit") == string::npos &&
+                   packet.find("local marker") == string::npos,
+               "Timer payload fields");
+        Reader r{packet};
+        expect(r.u8() == 8, "Timer message type");
+        inTimers.accept(r, 10);
+        if (++chunks < 4)
+            expect(!inTimers.ready(10), "No partial timer imports");
+    }
+    expect(chunks == 4 && inTimers.ready(12) && !inTimers.ready(101) && inTimers.times == native.times,
+           "Complete ordered time transfer");
+    rejects([&] { FFTimers::decimal("42.12x000"); });
+    rejects([&] { FFTimers::decimal("1.000000"); });
+    rejects([&] {
+        FFTimers::parse(
+            "[failList/1]\nclass>num=1.000000\ninfo>str=Active\nstate>num=1.000000\ntime>num=300.000000\n");
+    });
+    rejects([&] { FFTimers::makeCopy(album, savedPlane, "bad", native.times); });
+    auto output = slot.parent_path() / "CLTIMERS";
+    expect(!std::filesystem::exists(output), "No invalid situation output");
+    put("unexpected.bin", "no");
+    rejects([&] { FFTimers::makeCopy(album, savedPlane, inTimers.layout, inTimers.times); });
+    std::filesystem::remove(slot / "unexpected.bin");
+    FFTimers::makeCopy(album, savedPlane, inTimers.layout, inTimers.times);
+    expect(FFCheck::readSaved(slot / "failures.state.ini") == list, "Original FF save preserved");
+    expect(FFTimers::parse(FFCheck::readSaved(output / "failures.state.ini")).times == native.times,
+           "Copied timer list");
+    expect(FFCheck::readSaved(output / "mcp.state.ini").find("130.135801") != string::npos,
+           "Subsystem alias updated");
+    expect(FFCheck::readSaved(output / "private.txt") == "local marker", "Local data preserved");
+    rejects([&] { FFTimers::makeCopy(album, savedPlane, inTimers.layout, inTimers.times); });
+    expect(FFCheck::readSaved(output / "mcp.state.ini").find("130.135801") != string::npos, "No overwrite");
+    Deck xdeck, ydeck;
+    xdeck.dials = ydeck.dials = 15;
+    xdeck.windows[0] = ydeck.windows[0] = 1;
+    expect(AutoAlign::compatible(1, xdeck, ydeck) && !AutoAlign::compatible(0, xdeck, ydeck) &&
+               !AutoAlign::compatible(3, xdeck, ydeck) && !AutoAlign::compatible(2, xdeck, ydeck),
+           "Unknown units fail closed");
+    xdeck.windows[3] = ydeck.windows[3] = 0;
+    expect(AutoAlign::compatible(0, xdeck, ydeck), "Known heading");
+    xdeck.modes[0] = 1;
+    ydeck.modes[0] = 0;
+    expect(!AutoAlign::compatible(1, xdeck, ydeck), "Mismatched servo state");
+    AutoAlign latch;
+    expect(
+        !latch.propose(1, 12000, 10000, false, true, 1) && !latch.propose(1, 12000, 10000, false, true, 2) &&
+            latch.propose(1, 12000, 10000, false, true, 3) && !latch.propose(1, 12000, 10000, false, true, 8),
+        "One bounded auto correction");
+    expect(!latch.propose(1, 12000, 12000, false, true, 9) &&
+               !latch.propose(1, 22000, 12000, false, true, 10) &&
+               !latch.propose(1, 22000, 12000, false, true, 15),
+           "No large auto changes");
+    std::cout << "1225 timer round trip, subsystem aliases, copy isolation and MCP limits passed\n";
     std::filesystem::remove_all(album);
     std::cout << "FF named snapshots, stale and incomplete records, scenario fingerprints passed\n";
     profilesTest();
@@ -229,11 +315,12 @@ void unit() {
     auto code = newCode();
     auto parsed = parseInvite(invitation("100.64.1.2", code) + "\n");
     expect(parsed.first == "100.64.1.2" && parsed.second == code, "clipboard invite");
-    rejects([&] { parseInvite("CL777-7 1.2.3.4 " + code); });
-    rejects([&] { parseInvite("CL777-7 100.64.1.5 " + code + " unexpected"); });
+    rejects([&] { parseInvite("CL777-8 1.2.3.4 " + code); });
+    rejects([&] { parseInvite("CL777-8 100.64.1.5 " + code + " unexpected"); });
+    rejects([&] { parseInvite("CL777-7 10.0.0.2 " + code); });
     rejects([&] { parseInvite("CL777-2 10.0.0.2 " + code); });
-    rejects([&] { parseInvite("CL777-7 10.0.0.2 1234567890123456"); });
-    rejects([&] { parseInvite("CL777-7 10.0.0.2 " + string(32, 'G')); });
+    rejects([&] { parseInvite("CL777-8 10.0.0.2 1234567890123456"); });
+    rejects([&] { parseInvite("CL777-8 10.0.0.2 " + string(32, 'G')); });
     RecordStream tx, rx, wrong;
     tx.init(code, "test/forward");
     rx.init(code, "test/forward");
@@ -342,7 +429,7 @@ void unit() {
     for (int kind : {0, 1, 2}) {
         auto bad = minimal.b;
         if (!kind)
-            bad[0] = 16;
+            bad[0] = 32;
         if (kind == 1)
             bad[5] = 8;
         if (kind == 2)

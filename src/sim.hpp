@@ -302,7 +302,8 @@ struct Simulator {
     std::array<Ref, 4> angles{}, dialRefs{}, nativeDials{};
     std::array<Ref, 11> lamps{};
     std::array<Ref, std::size(modePaths)> modes{};
-    std::array<Ref, 3> windows{};
+    std::array<Ref, std::size(windowNames)> windows{};
+    std::array<AutoAlign, 4> align{};
     std::array<Ref, 6> columns{};
     Columns rendered{};
     double renderedAt = 0;
@@ -483,6 +484,7 @@ struct Simulator {
         for (auto &k : knobs)
             k.stop();
         monitor = {};
+        align = {};
         mcpAlert.clear();
         systemDifference.clear();
         systemSince = 0;
@@ -829,8 +831,10 @@ struct Simulator {
                 m.deck.dials |= uint8_t(1 << i);
             }
         }
-        for (unsigned i = 0; i < windows.size(); i++)
-            m.deck.windows[i] = readStatus(windows[i], true);
+        for (unsigned i = 0; i < windows.size(); i++) {
+            auto bit = readStatus(windows[i], false);
+            m.deck.windows[i] = bit <= 1 ? bit : unknown;
+        }
         for (unsigned i = 0; i < systemRefs.size(); i++) {
             auto on = readStatus(systemRefs[i], true);
             if (on == unknown)
@@ -867,7 +871,7 @@ struct Simulator {
         else
             link.me.compatible(plane);
         std::ostringstream out;
-        out << "CrewLink 777 0.5.0-alpha.1 / " << plane.model << " XP" << plane.xp << " build "
+        out << "CrewLink 777 0.6.0-alpha.1 / " << plane.model << " XP" << plane.xp << " build "
             << plane.version << "\n"
             << "Interface discovery only. Not a test of aircraft response.\n";
         auto shared = [&](unsigned i) {
@@ -981,7 +985,7 @@ struct Simulator {
             bool mach = i == 2 && mine.deck.mach();
             unsigned plus = rotaryCommand(i, true), minus = rotaryCommand(i, false);
             if (!link.allowed(link.key(plus)) || !link.allowed(link.key(minus)) || !mine.deck.available(i) ||
-                !other.deck.available(i) || (i == 2 && mine.deck.mach() != other.deck.mach()) ||
+                !other.deck.available(i) || !mine.deck.commonUnits(i, other.deck) ||
                 !validDial(i, mine.dials[i], mach) || !validDial(i, other.dials[i], mach) ||
                 std::abs(dialError(i, mine.dials[i], other.dials[i])) <= tolerance(i, mach) ||
                 hooks[plus].localHeld || hooks[minus].localHeld || hooks[plus].remoteHeld ||
@@ -1006,15 +1010,40 @@ struct Simulator {
                 const bool mach = i == 2 && d.mach();
                 unsigned plus = rotaryCommand(i, true), minus = rotaryCommand(i, false);
                 bool paired = link.allowed(link.key(plus)) && link.allowed(link.key(minus));
-                bool usable = live && paired && d.available(i) && p.deck.available(i) &&
-                              (i != 2 || d.mach() == p.deck.mach());
+                bool usable =
+                    live && paired && d.available(i) && p.deck.available(i) && d.commonUnits(i, p.deck);
                 k.observe(i, link.host, m.dials[i], float(angles[i].get()), angles[i].scalar(), usable, mach,
                           t);
+                auto &guard = align[i];
+                bool both = (m.extra.consent & p.extra.consent & ExtraSystems::Align) && link.practice() &&
+                            !link.pf.fo;
+                if (!both)
+                    guard = {};
+                bool autoOK = both && usable && AutoAlign::compatible(i, d, p.deck) &&
+                              AutoAlign::bounded(i, m.dials[i], p.dials[i], mach);
+                bool handsOff = !hooks[plus].remoteHeld && !hooks[minus].remoteHeld &&
+                                !hooks[plus].localHeld && !hooks[minus].localHeld && !k.pending &&
+                                t > k.inputUntil && t > k.quietUntil && t > k.publishedUntil &&
+                                !p.deck.moves[i].stamp;
+                if (link.host && both &&
+                    guard.propose(i, m.dials[i], p.dials[i], mach, autoOK && handsOff, t)) {
+                    k.sendTarget(true, m.dials[i], mach, t, true);
+                    link.note(string("Auto align / ") + knobNames[i], t);
+                }
                 // A peer target must be from the same unit and still match the
                 // live selector. Never chase expired intent after a pause.
                 const Turn &move = p.deck.moves[i];
                 bool corresponds = std::abs(dialError(i, move.target, p.dials[i])) <= tolerance(i, mach);
-                k.accept(i, move, link.host, usable && corresponds, mach, t);
+                bool allowedMove =
+                    !move.automatic ||
+                    (!link.host && autoOK && !k.pending && !hooks[plus].localHeld &&
+                     !hooks[minus].localHeld && !hooks[plus].remoteHeld && !hooks[minus].remoteHeld &&
+                     t > k.inputUntil && t > k.quietUntil && t > k.publishedUntil);
+                k.accept(i, move, link.host, usable && corresponds && allowedMove, mach, t);
+                if (k.pending && k.goal.automatic &&
+                    (!autoOK || hooks[plus].localHeld || hooks[minus].localHeld || hooks[plus].remoteHeld ||
+                     hooks[minus].remoteHeld))
+                    k.stop();
                 if (k.pending && std::abs(dialError(i, k.goal.target, p.dials[i])) > tolerance(i, mach))
                     k.stop();
                 d.moves[i] = k.publish(t);

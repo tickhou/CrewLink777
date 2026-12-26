@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-tag=v0.5.0-alpha.1
+tag=v0.6.0-alpha.1
 apple=CrewLink777/mac_x64/CrewLink777.xpl
 windows=CrewLink777/win_x64/CrewLink777.xpl
 codesign --verify --strict --all-architectures "dist/$apple"
@@ -14,6 +14,8 @@ cp docs/{zh-Hant,aircraft,privacy,compatibility-research,verification,build}.md 
 cd dist
 archive="CrewLink777-$tag.zip"
 if test -f "$archive"; then rm "$archive"; fi
-COPYFILE_DISABLE=1 zip -q -X "$archive" "$apple" "$windows" README.md docs/{zh-Hant,aircraft,privacy,compatibility-research,verification,build,Monocypher-LICENCE}.md
+extras=()
+if [[ -f CrewLink777-QuickStart.html ]]; then extras+=(CrewLink777-QuickStart.html); fi
+COPYFILE_DISABLE=1 zip -q -X "$archive" "$apple" "$windows" README.md docs/{zh-Hant,aircraft,privacy,compatibility-research,verification,build,Monocypher-LICENCE}.md ${extras[@]+"${extras[@]}"}
 unzip -t "$archive"
 shasum -a 256 "$archive" > "$archive.sha256"

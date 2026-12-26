@@ -1,15 +1,21 @@
 # CrewLink 777 雙人駕駛
 
-**0.5.0-alpha.1 離線測試版**　目前通過通訊和模擬介面測試。尚未用兩套實際 FF 777 試飛，也未連線到 VATSIM 測試。首次使用請先離線，在地面做操作核對。
+**0.6.0-alpha.1 離線測試版**　目前通過通訊和模擬介面測試。尚未用兩套實際 FF 777 試飛，也未連線到 VATSIM 測試。首次使用請先離線，在地面做操作核對。
 
 新增預設 B738、A333、C172 傳統與 G1000、BE58 及部分 ToLiss A321 控制項。詳見[機型與按鍵檢查](aircraft.md)和[資料與隱私](privacy.md)。新機型須使用相同 X-Plane 主版本與機體檔案，配載僅供比對，視角使用機體本身的操作。以下 FF 專屬功能僅適用於 FF 777 v2。
 
 ## 裝到兩台電腦
 
-1. 雙方各自使用有授權的 X‑Plane 和相符的機體。請兩台都換成 0.5.0-alpha.1，舊版無法配對。兩台都先關閉 X‑Plane。
+1. 雙方各自使用有授權的 X‑Plane 和相符的機體。請兩台都換成 0.6.0-alpha.1，舊版無法配對。兩台都先關閉 X‑Plane。
 2. 解壓縮後把整個 `CrewLink777` 資料夾放到 `X-Plane 12/Resources/plugins/` 或 `X-Plane 11/Resources/plugins/`。不要多套一層同名資料夾。Windows 使用 win_x64，Mac 使用 mac_x64，兩個子資料夾可以一起保留。
 3. Mac 包含 Intel 和 Apple Silicon 版本，只有本機簽章，未經 Apple 公證。如果系統攔截，請先核對來源，或自行編譯。不要關閉整台電腦的安全保護。要移除時，關閉模擬器並移出該插件資料夾即可。
 4. 載入同一款機體。B772 可嘗試 XP11.50 以上相容版及 XP12，B77W 限 XP12。兩邊 FF 的 `version-777.txt` 六位數必須完全一致。XP11 和 XP12 混用仍屬實驗。不要把 XP12 的機體硬搬到 XP11。
+
+## 新面板的用法
+
+打開 **Plugins → CrewLink 777 → Open crew panel**，下方 Aircraft 顯示本機機型及版本。紅色按鈕隱藏面板，黃色縮至活動列，綠色置中。拖曳上方空白處可移動視窗。**Disconnect** 才會結束配對。壓縮檔中的 **CrewLink777-QuickStart.html** 是可離線開啟的圖解。
+
+機長選 **Captain**，點位址切換至副駕可達的區網或 VPN，按 **Host & copy invite**，私下傳送整段邀請。副駕複製後選 **First Officer → Join from clipboard**。若無法複製，機長改按 **Show a code instead**，副駕用 **Enter address and code manually**。機體、版本或機位不相符時，請先調整兩邊狀態再建立新邀請。配對成功後關閉視窗仍可正常操作機體。
 
 ## 同一區網或異地 VPN
 
@@ -69,12 +75,30 @@ CrewLink 在能辨識的 14 行 CDU 畫面上比對兩端 REQUEST、LOAD 的按�
 
 FF 會探測 168 項數值與 549 項指令，包含備援項目。每台實際可用數會依 FF 與 X-Plane 版本而變。動畫名稱相符不保證 FF 接受操作。只有一端有的指令會跳過。沒看到預期變化時，先核對兩邊畫面，避免連按造成反向切換。
 
+### 檢查自動駕駛與選用校正
+
+**Autopilot → Targets** 會並排對照旋鈕目標。**Modes & lamps** 列出最多 33 項 X-Plane 狀態碼和 11 個 FF MCP 燈號，雙橫線表示缺少資料。**MCP keypad** 是可選按鍵頁。雙方仍可直接從 3D 駕駛艙操作。
+
+**Auto align** 預設關閉。兩人都停穩拉上停車煞車、斷開 xPilot，再分別打開。Waiting 表示還在等另一邊。機長操縱時，兩邊都可讀且單位相符、沒有觀察到模式衝突並穩定超過 1.8 秒的小偏差，才會嘗試往機長的目標校正一次。範圍最多為 30 度、3,000 呎、30 節或 Mach 0.05、1,000 呎／分。航向和垂直速度另需明確的 HDG、V/S 單位讀值。介面不足時會跳過。副駕接手時暫停校正。xPilot 上線或失去連線時會停用訓練選項。
+
+若模式不同，先對照兩側 PFD 上的 FMA、航路和機體狀態。機長可用 **Match targets / CAPT** 明確重送可用的目標值。不能依靠數字相符來判斷 AP、LNAV、VNAV 或自動落地內部狀態完全一致。
+
 ## FF 原生故障練習
 
 1. 離線用兩邊 FF 的 **FAILURE SCENARIOS** 建立相同的失效和觸發條件並存檔，建議先選相同的空速門檻。
 2. 在 **FF failure scenarios and saved states** 雙方各按 **Compare saved files**。結果相符後先核對選中的情境，再由機長按 **5 s ACTIVATE cue / CAPT**。兩人依提示親自在 EFB 按 **ACTIVATE**，由各自的 FF 觸發。任意隨機故障不會自動傳到另一台。
-3. 以兩邊 EICAS 和 EFB 的 **FAILED ONLY** 核對。要核對存檔時，各自把 FF 的新情境快照存成 **CLCHECK**，五分鐘內選 **Compare CLCHECK**，比對的是儲存當下的狀態。插件不會寫入 FF 存檔。
+3. 以兩邊 EICAS 和 EFB 的 **FAILED ONLY** 核對。要核對存檔時，各自把 FF 的新情境快照存成 **CLCHECK**，五分鐘內選 **Compare CLCHECK**，比對的是儲存當下的狀態。這個比對按鈕只讀取存檔。
 4. **FF circuit breakers** 對照可讀的斷路器。首次請維持關閉。若需要停電演練，雙方停穩拉煞車並各自開啟後，僅在支援的介面跟隨機長新拉出的單個斷路器，不會自動復位。**Compare systems and offline training** 的 **XP failures** 只控制通用模擬器故障。詳見[機型與操作](aircraft.md)。
+
+### 隨機故障倒數實驗
+
+平時飛行可完全跳過。此功能不需開啟 **XP failures** 或 **FF breaker pulls**。啟用後，兩個 FF 仍各自決定失效結果。只在離線練習時使用。
+
+1. 讓兩端保持停穩、拉上煞車且 xPilot 離線。確認 CLCHECK 和 CLTIMERS 沒有佔用重要存檔。各自在 FF EFB 的 **SIMULATION → SITUATIONS** 把沒有現存故障的機體另存為 CLCHECK。所有倒數需至少還有 30 秒。
+2. 五分鐘內由機長選 **FF failures → Random timers → Send CLCHECK timers**。只傳送定時數值和核對用摘要。
+3. 副駕在收到後 90 秒內按 **Create local CLTIMERS copy**。插件以副駕自己的 CLCHECK 建立新的 CLTIMERS，並核對故障清單及子系統的時間引用。任何舊 CLTIMERS 都會保留，存在同名路徑時取消建立。若有檔案格式錯誤，不要自行改寫 FF 內部檔案。
+4. 雙方 **Disconnect**，確認 FF 認得對應情境。約好同一時間，機長載入 CLCHECK，副駕載入 CLTIMERS。載入情境也會恢復各自存檔中的其他機體狀態。若 FF 清單未顯示副本，停止練習。核對狀態後再配對。
+5. 檢查 FF 有沒有保留倒數時，約好同時重存測試用的 CLCHECK，再由機長重送，副駕改按 **Check saved times**。畫面顯示相差不超過五秒的項目數。重新載入、時間倍率、機型內部重算和模擬狀態都可能讓結果分歧。未驗證兩套真實 FF 的讀取和觸發效果，飛行途中另行發生的原生故障仍需各自核對。
 
 ## VATSIM
 
