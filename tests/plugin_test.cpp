@@ -82,6 +82,9 @@ void XPLMWorldToLocal(double lat, double lon, double alt, double *x, double *y, 
     *y = alt;
     *z = -lat * 100000;
 }
+XPLMCommandRef XPLMCreateCommand(const char *name, const char *) {
+    return (XPLMCommandRef)&cmds[name];
+}
 XPLMCommandRef XPLMFindCommand(const char *name) {
     auto it = cmds.find(name);
     return it == cmds.end() ? nullptr : (XPLMCommandRef)&it->second;
@@ -102,11 +105,13 @@ void XPLMUnregisterCommandHandler(XPLMCommandRef h, XPLMCommandCallback_f f, int
 }
 void XPLMCommandBegin(XPLMCommandRef h) {
     cmd(h).pressed++;
-    cmd(h).call(h, xplm_CommandBegin, cmd(h).context);
+    if (cmd(h).call)
+        cmd(h).call(h, xplm_CommandBegin, cmd(h).context);
 }
 void XPLMCommandEnd(XPLMCommandRef h) {
     cmd(h).released++;
-    cmd(h).call(h, xplm_CommandEnd, cmd(h).context);
+    if (cmd(h).call)
+        cmd(h).call(h, xplm_CommandEnd, cmd(h).context);
 }
 void XPLMCommandOnce(XPLMCommandRef h) {
     XPLMCommandBegin(h);
@@ -219,7 +224,7 @@ int main() {
         key(a->win, ch, xplm_DownFlag, 0, nullptr, 0);
     assert(a->ip == "100.64.1.5");
     auto caps = a->sim.bind();
-    assert(registered == int(a->s.buttons.size()));
+    assert(registered == 3 + int(a->s.buttons.size()));
     auto &s = a->s;
     s.common = caps;
     s.regs.resize(s.specs.size());
@@ -255,12 +260,34 @@ int main() {
     assert(draws > 100);
     a->sim.apply(0, 1);
     assert(cmd(h.cmd).pressed == cmd(h.cmd).released + 1);
+    auto &xp = cmds["xpilot/ptt"];
+    s.host = a->captain = true;
+    s.pilot = {0, ""};
+    s.otherPilot = {0, ""};
+    s.clock.last = now();
+    XPLMCommandBegin(a->keys[0]);
+    assert(s.radio.keyed && s.practice() && xp.pressed == 0 && !a->sim.xpKeyed);
+    XPLMCommandEnd(a->keys[0]);
+    s.pilot = {1, "DAL456"};
+    s.clock.last = now();
+    s.pf.fo = true;
+    s.pf.epoch = 1;
+    XPLMCommandOnce(a->keys[2]);
+    assert(!s.pf.fo && s.pf.epoch == 2 && xp.pressed == 0);
+    XPLMCommandBegin(a->keys[0]);
+    assert(xp.pressed == 1 && xp.released == 0 && a->sim.xpKeyed);
+    XPLMCommandEnd(a->keys[0]);
+    assert(xp.released == 1 && !a->sim.xpKeyed);
+    XPLMCommandBegin(a->keys[1]);
+    assert(xp.pressed == 2 && xp.released == 1);
     XPluginReceiveMessage(XPLM_PLUGIN_XPLANE, XPLM_MSG_PLANE_UNLOADED, nullptr);
-    assert(!s.active && registered == 0);
+    assert(!s.active && registered == 3);
+    assert(xp.pressed == xp.released && !a->sim.xpKeyed);
+    XPLMCommandEnd(a->keys[1]);
     for (auto &c : cmds)
         assert(c.second.pressed == c.second.released);
     XPluginDisable();
     XPluginStop();
-    assert(windowCount == 0 && loops == 0);
+    assert(windowCount == 0 && loops == 0 && registered == 0);
     std::cout << "Mock XPLM: startup, panel, callback suppression, motion, pilot mode and cleanup passed\n";
 }

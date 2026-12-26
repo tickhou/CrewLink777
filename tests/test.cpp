@@ -203,7 +203,56 @@ void tests() {
     t = now();
     advance(15);
     expect(c.s.otherPilot.mode == 2 && f.s.otherPilot.mode == 1, "pilot and observer");
+    int starts = 0, ends = 0;
+    bool capTx = false, foTx = false;
+    auto &cap = c.s.radio;
+    auto &fo = f.s.radio;
+    cap.output = [&](bool on) {
+        expect(!on || !foTx, "no captain overlap");
+        capTx = on;
+        on ? ++starts : ++ends;
+    };
+    fo.output = [&](bool on) {
+        expect(!on || !capTx, "no FO overlap");
+        foTx = on;
+        on ? ++starts : ++ends;
+    };
+    fo.button(false, true, true, t);
+    expect(!fo.held, "no FO priority");
+    fo.button(false, false, true, t);
+    expect(!foTx, "FO waits for grant");
+    advance(6);
+    expect(foTx && !capTx, "FO transmitting");
+    cap.button(true, false, true, t);
+    expect(!capTx && cap.inhibit, "normal key respects busy");
+    cap.button(true, false, false, t);
+    cap.button(true, true, true, t);
+    expect(!capTx && foTx, "wait for release acknowledgement");
+    advance(6);
+    expect(capTx && !foTx && fo.inhibit, "captain preempted FO");
+    cap.button(true, true, false, t);
+    advance(6);
+    expect(!capTx && !foTx, "no hot mic on priority release");
+    fo.button(false, false, false, t);
+    fo.button(false, false, true, t);
+    advance(6);
+    expect(foTx, "FO can rekey");
+    fo.button(false, false, false, t);
+    advance(6);
+    expect(!foTx && !capTx && starts == ends, "balanced keys");
+    cap.button(true, false, true, t);
+    fo.button(false, false, true, t);
+    advance(6);
+    expect(capTx && !foTx && fo.inhibit, "captain wins tie");
+    cap.tick(true, true, t + 46);
+    expect(!capTx && starts == ends, "45-second guard");
+    fo.button(false, false, false, t);
+    advance(6);
+    cap.button(true, false, true, t);
+    expect(capTx, "captain PTT before timeout");
     rejects([&] { c.tick(t + 2); });
+    expect(!capTx && starts == ends, "timeout unkeys PTT");
+    std::cout << "PTT priority, acknowledgement, tie, re-key, timeout and guard passed\n";
     expect(!c.s.wire.open(), "timeout");
     std::cout << "Loopback, 10000 ticks, collision, handoff, observer guard and timeout passed\n";
 }
@@ -224,12 +273,21 @@ void peer(bool captain, int port) {
                     p.s.control(t);
                     step++;
                 }
-                if (step == 1 && !p.s.pf.fo) {
+                if (step == 1 && p.s.radio.remoteKeyed && p.s.pf.fo) {
+                    p.s.radio.button(true, true, true, t);
+                    step++;
+                }
+                if (step == 2 && p.s.radio.keyed) {
+                    expect(!p.s.radio.remoteKeyed, "priority waits for FO");
+                    p.s.takeControl(t);
+                    step++;
+                }
+                if (step == 3 && !p.s.pf.fo) {
                     p.s.command(0, 0, t);
                     step++;
                     end = t + .3;
                 }
-                if (step == 2 && t > end)
+                if (step == 4 && t > end)
                     break;
             } else {
                 if (!step && t - start > .9) {
@@ -239,10 +297,12 @@ void peer(bool captain, int port) {
                     step++;
                 }
                 if (step == 1 && p.s.pf.fo) {
-                    p.s.control(t);
+                    p.s.radio.button(false, false, true, t);
                     step++;
                 }
                 if (step == 2 && p.clicks == 1 && !p.s.pf.fo) {
+                    expect(p.s.radio.inhibit && !p.s.radio.keyed && p.s.radio.remoteKeyed,
+                           "cross-platform priority / takeover");
                     step = 3;
                     std::this_thread::sleep_for(std::chrono::milliseconds(500));
                     break;
@@ -251,7 +311,7 @@ void peer(bool captain, int port) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(6));
     }
-    expect(step == (captain ? 2 : 3), "peer test timeout");
+    expect(step == (captain ? 4 : 3), "peer test timeout");
     std::cout << (captain ? "CAPT" : "FO") << " peer exchange passed\n";
 }
 int main(int argc, char **argv) {

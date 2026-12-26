@@ -259,14 +259,14 @@ class Link {
         output += b;
     }
     void keys(const Bytes &both, bool host) {
-        auto c = mac(secret, "CL777/1/C" + both), f = mac(secret, "CL777/1/F" + both);
+        auto c = mac(secret, "CL777/2/C" + both), f = mac(secret, "CL777/2/F" + both);
         txKey = host ? c : f;
         rxKey = host ? f : c;
         secret.clear();
     }
     void handshake(const Bytes &b) {
         if (stage == WaitHello) {
-            check(b.size() == 21 && b.substr(0, 5) == "CL771", "Protocol mismatch");
+            check(b.size() == 21 && b.substr(0, 5) == "CL772", "Protocol mismatch");
             auto nonce = randomBytes(16);
             keys(b + nonce, false);
             raw(nonce + mac(txKey, "join"));
@@ -370,7 +370,7 @@ class Link {
             s = p;
             configure(s);
             since = t;
-            challenge = "CL771" + randomBytes(16);
+            challenge = "CL772" + randomBytes(16);
             raw(challenge);
             stage = WaitProof;
         }

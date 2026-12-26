@@ -1,5 +1,6 @@
 #pragma once
 #include "model.hpp"
+#include "radio.hpp"
 
 namespace crew {
 struct Event {
@@ -33,6 +34,7 @@ struct Session {
     Pilot pilot, otherPilot;
     Motion motion, other;
     Authority pf;
+    Radio radio;
     double lastSent = -1, readyTime = -1;
     const std::vector<Datum> specs = fields();
     const std::vector<Action> buttons = actions();
@@ -49,6 +51,8 @@ struct Session {
     // Never follow frames from the monitoring seat before it acknowledges the grant.
     bool handingOver() const { return host && pf.fo && acknowledged != pf.epoch; }
     bool flying() const { return pf.flying(host) || handingOver(); }
+    bool practice() const { return pilot.mode <= 0 && otherPilot.mode <= 0; }
+    string pttStatus() const { return (practice() ? "DRY / " : "") + radio.label(host); }
     bool live(double t) const { return active && clock.fresh(t) && !motion.paused && !other.paused; }
     bool allowed(unsigned id) const { return id < common.size() && common[id]; }
     unsigned key(unsigned id) const { return unsigned(specs.size()) + id; }
@@ -58,6 +62,7 @@ struct Session {
             history.pop_back();
     }
     void stop() {
+        radio.reset();
         if (release)
             release();
         wire.stop();
@@ -86,7 +91,18 @@ struct Session {
         history.clear();
         wire.start(host, ip, code, t, port);
     }
+    void takeControl(double t) {
+        check(host && active, "Captain only");
+        if (!pf.fo)
+            return;
+        pf.transfer(false, t);
+        note("CAPT has control", t);
+    }
     void control(double t) {
+        if (host && pf.fo) {
+            takeControl(t);
+            return;
+        }
         check(live(t), "Check pause or link quality");
         if (host) {
             pf.transfer(!pf.fo, t);
@@ -143,6 +159,7 @@ struct Session {
         w.u32(pf.epoch);
         w.u8(pf.fo);
         w.u8(requestFO ? 1 : requestReturn ? 2 : 0);
+        radio.frame(host).write(w);
         pilot.encode(w);
         motion.write(w);
         w.u16(uint16_t(edits.size()));
@@ -192,6 +209,7 @@ struct Session {
         double sent = r.d(0, 1e12), echo = r.d(0, 1e12);
         unsigned epoch = r.u32(), fo = r.u8(), request = r.u8();
         check(fo < 2 && request < 3 && (host || request == 0));
+        auto speech = RadioFrame::read(r);
         auto p = Pilot::read(r);
         auto m = Motion::read(r);
         auto n = r.u16();
@@ -230,6 +248,8 @@ struct Session {
                 }
         }
         other = m;
+        if (p.mode != otherPilot.mode || p.call != otherPilot.call)
+            radio.cancel(host);
         otherPilot = p;
         if (!active) {
             active = true;
@@ -270,6 +290,7 @@ struct Session {
             check(inputs.empty() && updates.empty(), "Late input. Re-pair while parked");
             return;
         }
+        radio.receive(host, speech, live(t));
         auto who = host ? "FO  /  " : "CAPT  /  ";
         for (auto e : updates) {
             auto &reg = regs[e.id];
@@ -290,6 +311,7 @@ struct Session {
         if (!wire.open())
             return;
         try {
+            radio.tick(host, live(t), t);
             if (active) {
                 check(t - clock.last < 1.4, "Link timeout. Local control");
                 if (!clock.fresh(t)) {

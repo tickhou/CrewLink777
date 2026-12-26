@@ -81,6 +81,30 @@ inline Identity aircraft() {
 }
 struct Simulator {
     Session &link;
+    XPLMCommandRef ptt = nullptr;
+    bool xpKeyed = false;
+    void mic(bool priority, bool down, double time) {
+        if (!down) {
+            link.radio.button(link.host, priority, false, time);
+            return;
+        }
+        check(link.live(time), "Crew link required for crew PTT");
+        check(!priority || link.host, "Priority PTT is Captain only");
+        if (link.pilot.mode <= 0 && link.otherPilot.mode <= 0) {
+            // Offline drill: never issue an xPilot command, even if it is installed.
+            ptt = nullptr;
+            link.radio.button(link.host, priority, true, time);
+            return;
+        }
+        check(link.pilot.mode == (link.host ? 1 : 2), "Check xPilot Pilot / Observer login");
+        check(!link.pilot.call.empty(), "Check xPilot callsign");
+        if (!xpKeyed) {
+            ptt = XPLMFindCommand("xpilot/ptt");
+            check(ptt != nullptr, "xPilot PTT unavailable");
+            check(!Ref("xpilot/ptt").get(), "Release direct xPilot PTT first");
+        }
+        link.radio.button(link.host, priority, true, time);
+    }
     std::map<string, Ref> refs;
     std::vector<Ref> values;
     struct Hook {
@@ -98,6 +122,15 @@ struct Simulator {
     double t = 0, prev = 0, nextPilot = 0;
     std::array<double, 3> filtered{};
     explicit Simulator(Session &s) : link(s) {
+        link.radio.output = [this](bool active) {
+            if (active && !xpKeyed && ptt) {
+                xpKeyed = true;
+                XPLMCommandBegin(ptt);
+            } else if (!active && xpKeyed) {
+                xpKeyed = false;
+                XPLMCommandEnd(ptt);
+            }
+        };
         link.set = [this](unsigned i, float v) {
             if (std::abs(values[i].get() - v) > link.specs[i].eps)
                 values[i].set(v);
@@ -161,6 +194,8 @@ struct Simulator {
         following = false;
     }
     void clear() {
+        link.radio.reset();
+        ptt = nullptr;
         release();
         for (auto &h : hooks)
             if (h.cmd)
@@ -322,7 +357,10 @@ struct Simulator {
     void tick(double time) {
         t = time;
         check(!overflow, "Command overflow. Re-pair");
-        link.pilot = readPilot();
+        auto current = readPilot();
+        if (current.mode != link.pilot.mode || current.call != link.pilot.call)
+            link.radio.cancel(link.host);
+        link.pilot = current;
         link.motion = sample();
         link.tick(t, [this]() { observe(); });
         if (!link.live(t)) {

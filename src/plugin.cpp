@@ -21,6 +21,7 @@ struct Box {
 };
 struct App {
     Session s;
+    std::array<XPLMCommandRef, 3> keys{};
     Simulator sim{s};
     XPLMWindowID win = nullptr, banner = nullptr;
     XPLMMenuID menu = nullptr;
@@ -209,10 +210,11 @@ struct App {
                                               : "Await FO request";
         else
             label = s.pf.fo ? "Return to CAPT" : s.pf.requestedUntil > t ? "Requested" : "Request control";
-        bool enable = s.live(t) &&
-                      (captain ? (s.pf.fo || s.pf.requestedUntil > t) : s.pf.fo || s.pf.requestedUntil <= t);
+        bool enable = (captain && s.pf.fo) || (s.live(t) && (captain ? (s.pf.fo || s.pf.requestedUntil > t)
+                                                                     : s.pf.fo || s.pf.requestedUntil <= t));
         button(270, 111, 229, 20, label, enable, enable);
         text(22, 170, captain ? "FO INPUTS" : "CAPT INPUTS", dim);
+        text(182, 170, s.pttStatus(), s.radio.keyed ? mint : s.radio.held ? gold : dim);
         const char *labels[] = {"PITCH", "ROLL", "YAW", "THR L", "THR R"};
         for (int j = 0; j < 5; j++) {
             int x = 22 + 97 * j;
@@ -272,7 +274,9 @@ struct App {
                  s.allowed(i) ? valueLabel(s.specs[i], float(sim.values[i].get()))
                               : s.specs[i].label + " unavailable");
         }
-        text(22, 337, "PTT, TX/RX, volume and IDENT stay local.", dim);
+        text(22, 333, s.pttStatus(), s.radio.keyed ? mint : gold, 300);
+        const int tx = int(sim.ref("sim/cockpit/switches/audio_panel_out").get());
+        text(346, 333, tx == 6 ? "TX   COM 1" : tx == 7 ? "TX   COM 2" : "Check TX in xPilot", dim);
         int count = int(std::count(s.common.begin(), s.common.end(), char(1)));
         text(22, 364,
              std::to_string(count) + " shared inputs    /    " + std::to_string(sim.missed) +
@@ -289,6 +293,8 @@ struct App {
         string activity = "Click for crew panel";
         if (!s.history.empty() && time - s.history.front().when < 6)
             activity = s.history.front().message;
+        if (s.radio.held || s.radio.remoteKeyed)
+            activity = s.pttStatus();
         if (waiting)
             activity = "FO requests control / open panel";
         if (!s.live(time))
@@ -376,6 +382,22 @@ struct App {
     }
 };
 std::unique_ptr<App> a;
+int handleCrewKey(XPLMCommandRef cmd, XPLMCommandPhase phase, void *) {
+    if (!a || phase == xplm_CommandContinue)
+        return 1;
+    try {
+        bool down = phase == xplm_CommandBegin;
+        if (cmd == a->keys[2]) {
+            if (down)
+                a->s.takeControl(now());
+        } else
+            a->sim.mic(cmd == a->keys[1], down, now());
+    } catch (const std::exception &e) {
+        a->say(e.what());
+        XPLMSetWindowIsVisible(a->win, 1);
+    }
+    return 1;
+}
 void draw(XPLMWindowID, void *) {
     try {
         a->draw();
@@ -495,6 +517,13 @@ PLUGIN_API int XPluginStart(char *name, char *sig, char *desc) {
         a->item = XPLMAppendMenuItem(XPLMFindPluginsMenu(), "CrewLink 777", nullptr, 1);
         a->menu = XPLMCreateMenu("CrewLink 777", XPLMFindPluginsMenu(), a->item, menu, nullptr);
         XPLMAppendMenuItem(a->menu, "Open crew panel", nullptr, 1);
+        a->keys = {XPLMCreateCommand("crewlink777/radio_ptt", "CrewLink 777: Radio PTT (hold)"),
+                   XPLMCreateCommand("crewlink777/captain_priority_ptt",
+                                     "CrewLink 777: Captain priority PTT (hold)"),
+                   XPLMCreateCommand("crewlink777/captain_takeover", "CrewLink 777: Captain take control")};
+        for (auto cmd : a->keys)
+            if (cmd)
+                XPLMRegisterCommandHandler(cmd, handleCrewKey, 1, nullptr);
         XPLMRegisterFlightLoopCallback(loop, -1, nullptr);
         return 1;
     } catch (...) {
@@ -515,6 +544,9 @@ PLUGIN_API void XPluginDisable() {
 PLUGIN_API void XPluginStop() {
     if (!a)
         return;
+    for (auto cmd : a->keys)
+        if (cmd)
+            XPLMUnregisterCommandHandler(cmd, handleCrewKey, 1, nullptr);
     XPLMUnregisterFlightLoopCallback(loop, nullptr);
     XPluginDisable();
     XPLMDestroyMenu(a->menu);
