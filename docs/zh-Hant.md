@@ -1,10 +1,10 @@
 # CrewLink 777 雙人駕駛
 
-**0.2.0-alpha.1 離線測試版**　目前通過通訊和模擬介面測試。尚未用兩套實際 FF 777 試飛，也未連線到 VATSIM 測試。首次使用請先離線，在地面做操作核對。
+**0.3.0-alpha.1 離線測試版**　目前通過通訊和模擬介面測試。尚未用兩套實際 FF 777 試飛，也未連線到 VATSIM 測試。首次使用請先離線，在地面做操作核對。
 
 ## 裝到兩台電腦
 
-1. 雙方各自使用有授權的 X‑Plane 和 FlightFactor 777 v2。請兩台都換成 0.2.0-alpha.1，舊版無法配對。兩台都先關閉 X‑Plane。
+1. 雙方各自使用有授權的 X‑Plane 和 FlightFactor 777 v2。請兩台都換成 0.3.0-alpha.1，舊版無法配對。兩台都先關閉 X‑Plane。
 2. 解壓縮後把整個 `CrewLink777` 資料夾放到 `X-Plane 12/Resources/plugins/` 或 `X-Plane 11/Resources/plugins/`。不要多套一層同名資料夾。Windows 使用 win_x64，Mac 使用 mac_x64，兩個子資料夾可以一起保留。
 3. Mac 包含 Intel 和 Apple Silicon 版本，只有本機簽章，未經 Apple 公證。如果系統攔截，請先核對來源，或自行編譯。不要關閉整台電腦的安全保護。要移除時，關閉模擬器並移出該插件資料夾即可。
 4. 載入同一款機體。B772 可嘗試 XP11.50 以上相容版及 XP12，B77W 限 XP12。兩邊的 `version-777.txt` 六位數必須完全一致。XP11 和 XP12 混用仍屬實驗。不要把 XP12 的機體硬搬到 XP11。
@@ -23,6 +23,30 @@
 4. **機長先飛**。副駕用 **Request, give or return control** 請求交接，兩人口頭確認並對齊實體操縱裝置後，機長在 12 秒內用同一指令交出。副駕可再按一次交還。機長可隨時用 **Captain take control** 收回。
 5. **直接用滑鼠** 操作原機的 3D 按鍵或旋鈕。正常時不需要開視窗。要看對方操作記錄，可從選單開 **Toggle activity strip**。**Disconnect** 隨時結束共享，兩人各自操縱。
 6. **先確認功能**。雙方連線後選 **Write interface report to Log.txt**。只查看 X-Plane 根目錄 Log.txt 中從 CrewLink 777 版本列到 End CrewLink 777 interface report 的區段。不要公開整份日誌。標示 `[common]` 表示雙方找到同一介面，`COMMAND + ANIMATION` 表示能監聽該指令和動畫，`VISUAL R/W` 表示動畫可嘗試寫入，`SENSOR` 僅供讀取，`MISSING` 表示該介面沒找到。最後仍要實際比較兩邊畫面。
+
+## 從 SimBrief 匯入
+
+### 直接在 FF 的 CDU 按 REQUEST、LOAD
+
+1. 在 SimBrief 勾選 **Detailed Navlog**，重新產生 OFP。兩端各自在 FF 的 **EFB → Navigraph Services (SimBrief)** 取回簡報，按 **GET DATA FROM SIMBRIEF**，核對航班、日期、起降場、計畫版本與 AIRAC。這條流程不用另存 .fms。
+2. 到 **MFD → COMM → MANAGER → ACARS** 第 2 頁檢查通訊。依 FF 說明，地面 VHF 可能連不上，SATCOM 需要先完成 ADIRU 對準，HF 可能較慢。
+3. 兩端選同一部 CDU 和同一條未生效的航路。按 **RTE** 到首頁，若 RTE 1 已在使用，切至未生效的 RTE 2。由一人按 **REQUEST**，隨機手冊的圖示在左邊第 3 鍵。等待兩邊實際顯示 **LOAD** 再由一人按下，不要求兩人同時按。
+4. 核對兩邊的航路、航段、跑道、離場、進場及斷點。確認後再依 CDU 提示選 **ACTIVATE** 和 **EXEC**。插件不會自行啟用航路，但有支援的手動按鍵可能傳到另一邊。性能和風場需另行申請，巡航風使用已生效的航路。
+
+CrewLink 在能辨識的 14 行 CDU 畫面上比對兩端 REQUEST、LOAD 的按鍵位置、航路編號和狀態。若一端尚未就緒或選錯頁，插件會略過該次遠端按鍵，顯示 **CHECK CDU**。請等另一端就緒後，僅在仍有待處理提示的那一邊完成。無法辨識兩邊提示時，按鍵仍可能作一般 CDU 操作傳送，請先目視核對。插件無法確認兩份 EFB 簡報內容相同，也不會將本機的 .fms 假裝成 ACARS 上傳。
+
+依據為機體附帶的 `docs/manual.pdf` 中 FMC DATALINK 及 NAVIGRAPH SERVICES 說明，以及 `docs/systems.pdf` 的 Route Page 1/X。
+
+### 用 SimBrief 匯出的檔案分享同一條航路
+
+1. 機長在 SimBrief 產生 OFP，匯出 X-Plane 11/12 的 `.fms` 到機長那台 X-Plane 的 `Output/FMS plans`。已使用 SimBrief Downloader 的話，把輸出設為這個資料夾即可。請確認兩台 AIRAC 一致。
+2. 配對後，機長選 **Plugins → CrewLink 777 → Preview latest SimBrief .fms / CAPT**。核對起降場、AIRAC 和航點數。插件按檔案修改時間選最新的 .fms，無法識別它是否真的來自 SimBrief。若預覽錯誤，先重新匯出正確的航路。
+3. 機長選 **Share previewed route / CAPT**，副駕核對收到的起降場，選 **Save shared route / FO** 才會在本機存檔。雙方點 **Show CO ROUTE** 確認相同的十碼名稱，開頭是 CL。兩端都會在 `Output/FMS plans` 內另存這個代號的 .fms，原始檔不動。相同內容可以重用，內容不同不會覆蓋。
+4. 由一人把十碼名稱輸入 FF CDU 的 **RTE → CO ROUTE**，不輸入副檔名。先核對另一側有沒有收到按鍵，避免兩人重複輸入。兩邊分別檢查航路、SID、STAR、跑道和斷點，確認後自行執行。**Both saved** 只確認檔案相符，插件不會自動啟用航路或按 EXEC。
+
+避免用兩種方式重複載入同一條航路。CrewLink 不會索取 Navigraph 密碼、複製 EFB 帳號或把計畫油量當成機上實際油量。
+
+檔案分享接受機場到機場的 X-Plane 1100 文字格式，最多 96 KiB 和 800 個航點。舊格式、PDF、網路連結、非正常資料夾或解析失敗的航路不會直接匯入。需要手動刪除存檔時，請核對名稱與內容，只移除自己不再需要的 CL 航路。
 
 ## 重量、重心和燃油
 
@@ -70,6 +94,6 @@
 ## 限制與斷線
 
 - 操縱方傳送位置、姿態、速度、操縱桿、方向舵、推力、配平和腳煞車。另一台持續運算自己的 FF 系統。各種硬體、航電、自動油門或外掛都可能覆蓋寫入值。
-- 僅同步兩端共同支援的部分指令及資料。CDU 轉發按鍵，不能複製 FMC 記憶體。EFB、航路匯入、故障、引擎內部狀態、推車、自動駕駛內部邏輯與所有滑鼠操作仍無法保證同步。不能看到對方手部或游標。請雙方交叉核對。
+- 僅同步兩端共同支援的部分指令及資料。CDU 轉發按鍵，不能複製 FMC 記憶體。EFB、FMC 生效航路、故障、引擎內部狀態、推車、自動駕駛內部邏輯與所有滑鼠操作仍無法保證同步。不能看到對方手部或游標。請雙方交叉核對。
 - RTT 是往返延遲估計，jitter 是延遲波動。資料陳舊約 350 毫秒或平滑往返延遲超過約 650 毫秒會暫停跟隨。逾 1.4 秒收不到新狀態、位置差過大或切換機型會斷線。請立即確認自己能獨立操縱。需要重新連線時回到停機位再配對。若已連 VATSIM，另行檢查 xPilot，避免位置異常或重複連線。
 - **Disconnect** 結束共享。不要在正式連飛或活動中首次測試本版。

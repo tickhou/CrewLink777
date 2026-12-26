@@ -11,7 +11,7 @@ if [[ -z "$gh" ]]; then
 fi
 if [[ ! -x "$gh" ]]; then echo "Install GitHub CLI from https://cli.github.com/ first."; exit 1; fi
 test -z "$(git status --porcelain)" || { echo "Uncommitted files. Review the checkout first."; exit 1; }
-tag=v0.2.0-alpha.1
+tag=v0.3.0-alpha.1
 archive=dist/CrewLink777-$tag.zip
 (cd dist && shasum -a 256 -c "../$archive.sha256")
 for member in CrewLink777/mac_x64/CrewLink777.xpl CrewLink777/win_x64/CrewLink777.xpl; do

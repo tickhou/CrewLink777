@@ -1,6 +1,6 @@
 # CrewLink 777
 
-Two-seat shared cockpit for FlightFactor 777 v2. **0.2.0-alpha.1 • offline test build**. The two simulators share selected controls over a private IPv4 connection. Each pilot keeps an independent camera and local audio. There is no separate server application.
+Two-seat shared cockpit for FlightFactor 777 v2. **0.3.0-alpha.1 • offline test build**. The two simulators share selected controls over a private IPv4 connection. Each pilot keeps an independent camera and local audio. There is no separate server application.
 
 [繁體中文安裝與操作](docs/zh-Hant.md) · [Test plan and limits](docs/verification.md) · [Build instructions](docs/build.md)
 
@@ -19,7 +19,7 @@ The package contains a macOS 11+ universal bundle (Intel and Apple Silicon) and 
 
 1. Quit X-Plane. Extract the release ZIP. Copy the **CrewLink777** folder to **Resources/plugins/** on each computer. The paths should end in `CrewLink777/mac_x64/CrewLink777.xpl` and `CrewLink777/win_x64/CrewLink777.xpl`. Remove the folder to uninstall. The Mac bundle is ad-hoc signed and has no notarization. Use a trusted local build if macOS blocks the download.
 2. Join the same trusted LAN or private VPN. Load matching aircraft at the same stand, stationary with parking brakes set. Match fuel, payload, equipment, system state, navdata, weather and route. Wait for FF initialization. Pair offline at normal speed.
-3. Captain selects **Plugins → CrewLink 777 → Host & copy invite** on the correct private IP, then sends the entire invitation privately. This replaces the clipboard contents. The FO copies it and selects **Join from clipboard / FO**. Use matching 0.2.0-alpha.1 builds. Invitations expire after five minutes. After a failed attempt create a new one.
+3. Captain selects **Plugins → CrewLink 777 → Host & copy invite** on the correct private IP, then sends the entire invitation privately. This replaces the clipboard contents. The FO copies it and selects **Join from clipboard / FO**. Use matching 0.3.0-alpha.1 builds. Invitations expire after five minutes. After a failed attempt create a new one.
 4. Use **Move to my seat** in a 3D view. Manipulate the aircraft directly. The activity strip and crew panel are optional. The panel also has a manual pairing route with the IP and 32 hexadecimal characters.
 5. The Captain initially flies. The FO requests control. Match physical controls and verbally confirm before the Captain grants it within 12 seconds. The flying seat supplies motion, throttle, pitch trim, pedal brakes and yoke data. The Captain can always reclaim control. **Disconnect** ends the session.
 
@@ -32,6 +32,20 @@ The profile probes 132 value candidates and 378 command candidates, including fa
 - Heading, altitude, speed and vertical speed use observed knob movement, selector targets, bounded detents and feedback. Persistent mode, lamp or window differences trigger **MCP DISAGREE**. The plugin never engages modes from a lamp mismatch. Compare the FMA on both machines.
 - Corresponding CDU power, top line and last line are checked if exposed. Some overhead lamps and engine N1 are monitored. Each simulator calculates its own FMC, autopilot and systems. Load the same route, weather and initial conditions. EFB pages, ground operations, failures and internal FF states are outside full replication.
 - Motion and input sharing suspend at about 350 ms of stale data or 650 ms smoothed round trip. A 1.4 second timeout, stale queued controls, excessive input rate or large position error ends sharing. Be ready to fly locally. Re-pair parked.
+
+## Native SimBrief REQUEST and LOAD
+
+Generate an OFP with Detailed Navlog. On each aircraft retrieve the same OFP through FF EFB Navigraph Services. Check ACARS status in MFD → COMM → MANAGER → ACARS on page 2. Select the same CDU and the same inactive RTE page on each side. One pilot presses REQUEST. Wait for LOAD on both units before one pilot selects it. Cross-check the route and procedures before manually activating and executing. This path uses FF’s own datalink. No local file export is required.
+
+CrewLink can recognize REQUEST and LOAD on supported 14-line RTE screens. A detected prompt mismatch, different route number or active route blocks that remote key. No delayed key is queued. Check both displays and complete any pending prompt locally. When neither display exposes recognizable prompts, the ordinary CDU key path remains, so visual confirmation matters. The plugin cannot verify EFB OFP equality or force an ACARS response. See the supplied FF manual under FMC DATALINK.
+
+## Share an exported SimBrief route via CO ROUTE
+
+1. Export the SimBrief X-Plane 11/12 `.fms` plan to the Captain's `Output/FMS plans` directory. In **Plugins → CrewLink 777** choose **Preview latest SimBrief .fms**. Check endpoints, AIRAC and point count. This selects the newest eligible file by modification time regardless of exporter.
+2. The Captain chooses **Share previewed route**. The FO verifies the endpoints and chooses **Save shared route**. **Show CO ROUTE** displays a ten-character name on both sides. The plugin saves a normalized CL file using an exclusive new-file operation. It never overwrites a different file or accepts a filename over the network.
+3. On the FF CDU RTE page, enter the shared name in CO ROUTE without the extension. Have one person type first to avoid duplicate keys. Check both routes independently before activation. The acknowledgement only confirms matching files. The plugin does not press EXEC.
+
+The parser accepts airport-to-airport [X-Plane 1100 FMS routes](https://developer.x-plane.com/article/flightplan-files-v11-fms-file-format/) up to 96 KiB and 800 points. For native OFP, performance and winds use FF's EFB SimBrief and FMC datalink workflow on each aircraft. Use Detailed Navlog for route uplink. The plugin does not sign in, fetch online plans, share account credentials or replace the actual aircraft load with planned weights.
 
 ## Weight and balance
 

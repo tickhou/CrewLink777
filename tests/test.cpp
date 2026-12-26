@@ -20,7 +20,75 @@ template <class F> void rejects(F action) {
     }
     expect(refused, "expected rejection");
 }
+Route exampleRoute() {
+    string flight =
+        "I\n1100 Version\nCYCLE 2501\nADEP KJFK\nDEPRWY RW31L\nADES EGLL\nNUMENR 62\n1 KJFK ADEP 10 40 -73\n";
+    for (int i = 0; i < 60; i++)
+        flight +=
+            "28 P" + std::to_string(i) + " DRCT 35000 52.000000 -" + std::to_string(61 - i) + ".000000\n";
+    flight += "1 EGLL ADES 80 51 0\n";
+    return Route::parse(flight);
+}
+void routeTests() {
+    auto plan = exampleRoute();
+    expect(plan.text.size() > 2048 && plan.legs == 62 && plan.id.size() == 10, "multi-record FMS route");
+    auto dos = plan.text;
+    for (size_t i = dos.size(); i > 0; i--)
+        if (dos[i - 1] == '\n')
+            dos.insert(i - 1, 1, '\r');
+    expect(Route::parse(dos).digest == plan.digest, "Windows FMS newlines");
+    rejects([&] { Route::parse(plan.text.substr(0, plan.text.size() - 20)); });
+    rejects([&] { Route::parse(plan.text + string(1, 0)); });
+    rejects([&] { Route::parse(plan.text + "x\n"); });
+    rejects([&] { Route::parse(string(Route::maxBytes + 1, 'I')); });
+    auto bad = plan.text;
+    bad.replace(bad.find("EGLL"), 4, "../.");
+    rejects([&] { Route::parse(bad); });
+    bad = plan.text;
+    bad.replace(bad.find("52.000000"), 9, "98.000000");
+    rejects([&] { Route::parse(bad); });
+    auto directory = fs::path(".build") / ("routes-" + newCode());
+    check(fs::create_directory(directory));
+    auto file = directory / (plan.id + ".fms");
+    Transfer offer, received;
+    offer.offer(plan, 1);
+    while (offer.sending) {
+        auto record = offer.next(true);
+        Reader r{record};
+        received.receive(r.u8(), r, false, 2);
+        expect(!fs::exists(file), "no file creation on receive");
+    }
+    expect(received.plan.digest == plan.digest && !received.confirmed, "ready for explicit FO save");
+    received.accept(directory);
+    auto ack = received.next(false);
+    Reader reply{ack};
+    offer.receive(reply.u8(), reply, true, 3);
+    expect(offer.confirmed && Route::read(file).text == plan.text, "confirmed shared CO ROUTE");
+    received.accept(directory);
+    rejects([&] { Route::latest(directory); });
+    auto src = directory / "dispatch.fms";
+    std::ofstream(src, std::ios::binary) << dos;
+    expect(Route::latest(directory).id == plan.id, "preview original SimBrief export");
+    std::ofstream(file, std::ios::binary) << "unrelated";
+    rejects([&] { received.accept(directory); });
+    expect(fs::file_size(file) == 9, "existing file preserved");
+    fs::remove(file);
+    fs::remove(src);
+    fs::remove(directory);
+    offer.offer(plan, 7);
+    auto part = offer.next(true);
+    rejects([&] {
+        Reader r{part};
+        received.receive(r.u8(), r, true, 8);
+    });
+    rejects([&] {
+        Reader r{part};
+        received.receive(r.u8(), r, false, 3);
+    });
+    std::cout << "FMS route parsing, opt-in save, authority, digest and collision tests passed\n";
+}
 void unit() {
+    routeTests();
     for (auto ip :
          {"192.168.2.1", "10.123.12.9", "172.31.0.33", "100.64.0.1", "100.127.255.254", "127.0.0.1"})
         address(ip);
@@ -35,11 +103,11 @@ void unit() {
     auto code = newCode();
     auto parsed = parseInvite(invitation("100.64.1.2", code) + "\n");
     expect(parsed.first == "100.64.1.2" && parsed.second == code, "clipboard invite");
-    rejects([&] { parseInvite("CL777-4 1.2.3.4 " + code); });
-    rejects([&] { parseInvite("CL777-4 100.64.1.5 " + code + " unexpected"); });
+    rejects([&] { parseInvite("CL777-5 1.2.3.4 " + code); });
+    rejects([&] { parseInvite("CL777-5 100.64.1.5 " + code + " unexpected"); });
     rejects([&] { parseInvite("CL777-2 10.0.0.2 " + code); });
-    rejects([&] { parseInvite("CL777-4 10.0.0.2 1234567890123456"); });
-    rejects([&] { parseInvite("CL777-4 10.0.0.2 " + string(32, 'G')); });
+    rejects([&] { parseInvite("CL777-5 10.0.0.2 1234567890123456"); });
+    rejects([&] { parseInvite("CL777-5 10.0.0.2 " + string(32, 'G')); });
     RecordStream tx, rx, wrong;
     tx.init(code, "test/forward");
     rx.init(code, "test/forward");
@@ -445,6 +513,8 @@ void peer(bool captain, int port) {
         p.tick(t);
         if (p.s.live(t)) {
             if (captain) {
+                if (!p.s.route.plan.ready())
+                    p.s.route.offer(exampleRoute(), t);
                 if (!step && p.s.pf.requestedUntil > t) {
                     expect(p.s.other.columns.value[4] == -32 && p.s.other.columns.mask == 63,
                            "FO yoke across transport");
@@ -471,7 +541,9 @@ void peer(bool captain, int port) {
                 if (step == 4 && t > end)
                     break;
             } else {
-                if (!step && t - start > .9) {
+                if (!step && t - start > .9 && p.s.route.plan.ready()) {
+                    expect(p.s.route.plan.digest == exampleRoute().digest,
+                           "same FMS plan over encrypted connection");
                     p.values[0] = 133500;
                     p.s.command(1, 0, t);
                     p.s.control(t);
@@ -495,10 +567,59 @@ void peer(bool captain, int port) {
     expect(step == (captain ? 4 : 3), "peer test timeout");
     std::cout << (captain ? "CAPT" : "FO") << " peer exchange passed\n";
 }
+void endurance() {
+    Seat c, f;
+    int port = 53700 + unsigned(uint8_t(randomBytes(1)[0]));
+    string code = newCode();
+    c.open(true, code, port);
+    f.open(false, code, port);
+    double t = now();
+    auto step = [&](int n) {
+        while (n--) {
+            t += .034;
+            c.tick(t);
+            f.tick(t);
+            if (n % 3 == 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    step(34);
+    int count = 0;
+    for (int cycle = 0; cycle < 360; cycle++) {
+        f.s.control(t);
+        step(10);
+        c.s.control(t);
+        step(10);
+        expect(f.s.flying() && !c.s.flying(), "grant");
+        f.s.command(2, 0, t);
+        f.values[1] = cycle % 2 ? 128100 : 131400;
+        f.s.radio.button(false, false, true, t);
+        step(12);
+        expect(f.s.radio.keyed && !c.s.radio.keyed, "FO radio");
+        c.s.radio.button(true, true, true, t);
+        step(12);
+        expect(!f.s.radio.keyed && c.s.radio.keyed, "CAPT radio");
+        f.s.radio.button(false, false, false, t);
+        c.s.radio.button(true, true, false, t);
+        c.s.takeControl(t);
+        step(10);
+        expect(!f.s.flying() && c.s.flying() && c.values[1] == f.values[1], "takeover");
+        expect(c.clicks == ++count, "exactly once");
+        c.s.route.offer(exampleRoute(), t);
+        step(246);
+        expect(f.s.route.plan.ready() && c.s.route.plan.digest == f.s.route.plan.digest, "FMS digest");
+        expect(c.s.live(t) && f.s.live(t), "fresh");
+    }
+    std::cout << "108000 active synthetic ticks, 3672 simulated seconds, 360 cycles across control, PTT, "
+                 "FMS, command and radio value changes passed.\n";
+}
+
 int main(int argc, char **argv) {
     try {
         check(startNetwork(), "network init");
-        if (argc == 3)
+        if (argc == 2 && string(argv[1]) == "soak")
+            endurance();
+        else if (argc == 3)
             peer(string(argv[1]) == "host", std::stoi(argv[2]));
         else {
             unit();

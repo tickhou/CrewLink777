@@ -164,6 +164,7 @@ struct CduReader {
         int n = int(h * w);
         if (XPLMGetDatab(symbols.h, screen, 0, n) != n)
             return out;
+        out.readPrompts(screen, int(h), int(w));
         out.title = CduCheck::checksum(screen, int(w));
         out.scratch = CduCheck::checksum(screen + n - int(w), int(w));
         return out;
@@ -201,7 +202,16 @@ struct Simulator {
     std::array<Ref, std::size(systemLamps)> systemRefs{};
     std::array<CduReader, 3> cdu{};
     std::array<CduCheck, 3> lastCdu{};
-    double nextCdu = 0;
+    std::array<CduCheck, 3> priorCdu{};
+    uint8_t prompt(unsigned id, bool animation = false) const {
+        int slot = cduSlot(link.buttons.at(id).label);
+        if (slot < 0)
+            return 0;
+        auto unit = slot / 12, index = slot % 12;
+        if (animation && priorCdu[unit].uplink[index])
+            return priorCdu[unit].uplink[index];
+        return cdu[unit].read().uplink[index];
+    }
     string systemDifference;
     double systemSince = 0;
     std::array<Rotary, 4> knobs{};
@@ -251,6 +261,16 @@ struct Simulator {
             } else if (std::abs(actual - v) > link.specs[i].eps)
                 values[i].set(v);
         };
+        link.allowPrompt = [this](unsigned i, uint8_t remote) {
+            auto here = prompt(i);
+            if (here == remote && here != 5)
+                return true;
+            // Do not queue a load or turn a late LOAD into a second REQUEST.
+            warning = "CHECK CDU / REQUEST or LOAD locally";
+            warningUntil = t + 6;
+            missed++;
+            return false;
+        };
         link.press = [this](unsigned i, unsigned phase) {
             if (isRotary(i))
                 knobs[(i - rotaryStart) / 2].remote(t);
@@ -290,7 +310,7 @@ struct Simulator {
                     self.knobs[(h.id - rotaryStart) / 2].localKey(time);
                 h.ignore = time + .22;
                 h.localHeld = true;
-                self.link.command(h.id, 1, time);
+                self.link.command(h.id, 1, time, self.prompt(h.id));
             } else if (phase == xplm_CommandEnd && h.localHeld) {
                 h.localHeld = false;
                 h.ignore = time + .16;
@@ -364,7 +384,7 @@ struct Simulator {
             toggle.push_back(entry.toggle);
             caps += char(entry.available());
         }
-        nextCdu = 0;
+        priorCdu = {};
         lastCdu = {};
         for (unsigned i = 0; i < cdu.size(); i++)
             cdu[i].bind("LRC"[i]);
@@ -645,11 +665,9 @@ struct Simulator {
             if (on)
                 m.systems.lamps |= 1u << i;
         }
-        if (t >= nextCdu) {
-            for (unsigned i = 0; i < cdu.size(); i++)
-                lastCdu[i] = cdu[i].read();
-            nextCdu = t + .25;
-        }
+        priorCdu = lastCdu;
+        for (unsigned i = 0; i < cdu.size(); i++)
+            lastCdu[i] = cdu[i].read();
         m.systems.cdu = lastCdu;
         auto &fuel = ref("sim/flightmodel/weight/m_fuel_total");
         auto kg = fuel.get();
@@ -669,7 +687,7 @@ struct Simulator {
     string report() {
         auto plane = aircraft();
         std::ostringstream out;
-        out << "CrewLink 777 0.2.0-alpha.1 / " << plane.model << " XP" << plane.xp << " FF " << plane.version
+        out << "CrewLink 777 0.3.0-alpha.1 / " << plane.model << " XP" << plane.xp << " FF " << plane.version
             << "\n"
             << "Interface discovery only. Not a test of aircraft response.\n";
         auto shared = [&](unsigned i) {
@@ -809,7 +827,7 @@ struct Simulator {
                     continue;
                 bool down = h.anim.get() > (h.pushed ? .035 : .12);
                 if (down && !h.pushed && !h.remoteHeld && !h.localHeld && t > h.ignore)
-                    link.command(h.id, 0, t);
+                    link.command(h.id, 0, t, prompt(h.id, true));
                 h.pushed = down;
             }
     }

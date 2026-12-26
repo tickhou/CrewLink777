@@ -1,10 +1,12 @@
 #pragma once
 #include "model.hpp"
 #include "radio.hpp"
+#include "route.hpp"
 
 namespace crew {
 struct Event {
     unsigned id, phase;
+    uint8_t prompt = 0;
 };
 struct Change {
     unsigned id, stamp;
@@ -41,6 +43,7 @@ struct InputLimit {
 struct Session {
     InputLimit limit;
     Link wire;
+    Transfer route;
     Identity me, peer;
     bool host = false, helloSent = false, helloSeen = false, active = false;
     Timing clock;
@@ -59,6 +62,7 @@ struct Session {
     bool requestFO = false, requestReturn = false;
     std::function<void(unsigned, float)> set;
     std::function<void(unsigned, unsigned)> press;
+    std::function<bool(unsigned, uint8_t)> allowPrompt;
     std::function<void()> release;
     uint32_t acknowledged = 0;
     // Never follow frames from the monitoring seat before it acknowledges the grant.
@@ -79,6 +83,7 @@ struct Session {
         if (release)
             release();
         wire.stop();
+        route = {};
         active = helloSent = helloSeen = requestFO = requestReturn = false;
         clock = {};
         limit = {};
@@ -128,11 +133,11 @@ struct Session {
             requestFO = true;
         }
     }
-    void command(unsigned i, unsigned phase, double t) {
+    void command(unsigned i, unsigned phase, double t, uint8_t prompt = 0) {
         if (!live(t) || !allowed(key(i)) || phase > 2)
             return;
         check(events.size() < 64, "Too many simultaneous inputs");
-        events.push_back({i, phase});
+        events.push_back({i, phase, prompt});
     }
     void local(unsigned i, float value, double t) {
         if (!helloSeen || !allowed(i) || i >= specs.size() || motion.paused || other.paused)
@@ -186,12 +191,18 @@ struct Session {
         for (auto e : events) {
             w.u16(uint16_t(e.id));
             w.u8(uint8_t(e.phase));
+            w.u8(e.prompt);
         }
         wire.sendPacket(w.b);
         events.clear();
         edits.clear();
         requestFO = requestReturn = false;
         lastSent = t;
+        if (active) {
+            auto extra = route.next(host);
+            if (!extra.empty())
+                wire.sendPacket(extra);
+        }
     }
     void receive(Reader &r, double t) {
         unsigned kind = r.u8();
@@ -234,6 +245,12 @@ struct Session {
             helloSeen = true;
             return;
         }
+        if (active && (kind == 3 || kind == 4)) {
+            route.receive(kind, r, host, t);
+            if (!route.notice.empty())
+                note(route.notice, t);
+            return;
+        }
         check(helloSeen && kind == 2);
         double sent = r.d(0, 1e12), echo = r.d(0, 1e12);
         unsigned epoch = r.u32(), fo = r.u8(), request = r.u8();
@@ -259,7 +276,10 @@ struct Session {
         for (unsigned j = 0; j < n; j++) {
             auto id = r.u16(), phase = r.u8();
             check(id < buttons.size() && allowed(key(id)) && phase <= 2);
-            inputs.push_back({id, phase});
+            auto prompt = uint8_t(r.u8());
+            check(prompt <= 5 && (!prompt || (phase != 2 && cduSlot(buttons[id].label) >= 0)),
+                  "Invalid uplink key");
+            inputs.push_back({id, phase, prompt});
         }
         r.end();
         check((host ? p : pilot).mode != 1, "FO must disconnect xPilot Pilot mode");
@@ -338,6 +358,10 @@ struct Session {
             }
         }
         for (auto e : inputs) {
+            if (e.phase != 2 && allowPrompt && !allowPrompt(e.id, e.prompt)) {
+                note("CHECK CDU / REQUEST or LOAD differs", t);
+                continue;
+            }
             press(e.id, e.phase);
             if (e.phase != 2)
                 note(who + buttons[e.id].label, t);

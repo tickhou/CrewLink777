@@ -87,6 +87,10 @@ void XPLMGetVersions(int *v, int *sdk, XPLMHostApplicationID *) {
     *v = 12040;
     *sdk = 400;
 }
+static auto mockRoot = std::filesystem::absolute(".build/fixture");
+void XPLMGetSystemPath(char *path) {
+    strcpy(path, mockRoot.string().c_str());
+}
 void XPLMGetNthAircraftModel(int, char *name, char *path) {
     strcpy(name, "test.acf");
     strcpy(path, ".build/fixture/test.acf");
@@ -266,6 +270,18 @@ void twinCockpits() {
         data[gross].v = data[Simulator::emptyPath].v + data[fuelTotal].v + data[Simulator::payloadPath].v;
     };
     total();
+    const string key3 = "1-sim/command/cduLLK3_button", anim3 = "1-sim/ckpt/cduLLK3/anim";
+    const string symbols = "1-sim/cduL/display/symbols";
+    auto pageText = [](string title, string prompt) {
+        string display(14 * 24, ' ');
+        display.replace(0, title.size(), title);
+        display.replace(6 * 24, prompt.size(), prompt);
+        return display;
+    };
+    data["1-sim/cduL/ok"].v = 1;
+    data["1-sim/cduL/display/numOfLines"].v = 14;
+    data["1-sim/cduL/display/numOfSymbolsInLine"].v = 24;
+    data[symbols] = {xplmType_Data, 0, pageText("RTE 1", "<REQUEST")};
     auto otherData = data;
     otherData[Simulator::tankPath].vec = {12000, 0, 12000};
     otherData[Simulator::payloadPath].v = 21000;
@@ -326,6 +342,31 @@ void twinCockpits() {
         assert(otherCommands[name].pressed == 0);
     }
     assert(!otherCommands[up].pressed && !otherCommands[down].pressed);
+    auto push3 = [&]() {
+        otherData[anim3].v = 1;
+        step(4);
+        otherData[anim3].v = 0;
+        step(8);
+    };
+    push3();
+    assert(cmds[key3].pressed == 1);
+    otherData[symbols].bytes = pageText("RTE 1", "<LOAD");
+    step(3);
+    push3();
+    assert(cmds[key3].pressed == 1 && left.missed == 1);
+    data[symbols].bytes = pageText("RTE 2", "<LOAD");
+    step(3);
+    push3();
+    assert(cmds[key3].pressed == 1);
+    data[symbols].bytes = pageText("RTE 1", "<LOAD");
+    step(3);
+    push3();
+    assert(cmds[key3].pressed == 2);
+    data[symbols].bytes = otherData[symbols].bytes = pageText("ACT RTE 1", "<LOAD");
+    step(3);
+    push3();
+    assert(cmds[key3].pressed == 2);
+    std::cout << "Native RTE REQUEST, LOAD, delayed prompt, inactive slot and active-route guard passed\n";
     officer.control(t);
     step(4);
     captain.control(t);
@@ -490,6 +531,56 @@ int main() {
     data["1-sim/ckpt/beaconLightSwitch/anim"].v = 1;
     s.set(beacon, 1);
     assert(cmds["1-sim/command/beaconLightSwitch_button"].pressed == 1);
+    // Test actual plugin menu actions with separate simulator directories.
+    auto home = mockRoot;
+    auto scratch = home / newCode();
+    auto hostDir = scratch / "captain" / "Output" / "FMS plans";
+    auto guestDir = scratch / "officer" / "Output" / "FMS plans";
+    fs::create_directories(hostDir);
+    fs::create_directories(guestDir);
+    mockRoot = scratch / "captain";
+    std::ofstream(hostDir / "dispatch.fms") << "I\n1100 Version\nCYCLE 2501\nADEP KSEA\nADES KPDX\nNUMENR "
+                                               "2\n1 KSEA ADEP 400 47 -122\n1 KPDX ADES 11 45 -122\n";
+    s.host = true;
+    s.clock.last = now();
+    auto invoke = [](uintptr_t id) { menu(nullptr, reinterpret_cast<void *>(id)); };
+    invoke(10);
+    assert(a->preview.ready() && a->preview.from == "KSEA");
+    invoke(11);
+    auto routeFile = s.route.plan.id + ".fms";
+    assert(fs::is_regular_file(hostDir / routeFile) && !fs::exists(guestDir / routeFile));
+    auto flight = std::move(s.route);
+    s.route = {};
+    s.host = false;
+    mockRoot = scratch / "officer";
+    while (flight.sending) {
+        auto packet = flight.next(true);
+        Reader in{packet};
+        s.receive(in, now());
+    }
+    assert(s.route.plan.ready() && !fs::exists(guestDir / routeFile));
+    invoke(12);
+    invoke(13);
+    assert(s.route.ack && a->error.find(s.route.plan.id) != string::npos);
+    assert(Route::read(hostDir / routeFile).digest == Route::read(guestDir / routeFile).digest);
+    auto reply = s.route.next(false);
+    Reader ack{reply};
+    flight.receive(ack.u8(), ack, true, now());
+    assert(flight.confirmed);
+    fs::remove(hostDir / routeFile);
+    fs::remove(hostDir / "dispatch.fms");
+    fs::remove(guestDir / routeFile);
+    for (auto d : {hostDir, guestDir}) {
+        fs::remove(d);
+        fs::remove(d.parent_path());
+        fs::remove(d.parent_path().parent_path());
+    }
+    fs::remove(scratch);
+    mockRoot = home;
+    s.route = {};
+    a->until = 0;
+    s.clock.last = now();
+    std::cout << "FMS menus: Captain preview, share, FO explicit save and verified acknowledgement passed\n";
     s.other = s.motion;
     s.other.lat = .0001;
     s.other.thrust = {.3f, .4f};

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-tag=v0.2.0-alpha.1
+tag=v0.3.0-alpha.1
 apple=CrewLink777/mac_x64/CrewLink777.xpl
 windows=CrewLink777/win_x64/CrewLink777.xpl
 codesign --verify --strict --all-architectures "dist/$apple"

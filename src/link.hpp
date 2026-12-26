@@ -168,8 +168,8 @@ class RecordStream {
     }
     void init(const Bytes &secret, const Bytes &context) {
         reset();
-        auto key = mac(secret, "CL777/4/key/" + context);
-        auto nonce = mac(secret, "CL777/4/nonce/" + context);
+        auto key = mac(secret, "CL777/5/key/" + context);
+        auto nonce = mac(secret, "CL777/5/nonce/" + context);
         crypto_aead_init_x(&ctx, octets(key), octets(nonce));
         wipe(nonce);
         wipe(key);
@@ -313,12 +313,12 @@ class Link {
         auto c = "C/" + both, f = "F/" + both;
         outbound.init(secret, host ? c : f);
         inbound.init(secret, host ? f : c);
-        proof = mac(secret, "CL777/4/proof/" + both);
+        proof = mac(secret, "CL777/5/proof/" + both);
         wipe(secret);
     }
     void handshake(const Bytes &b) {
         if (stage == WaitHello) {
-            check(b.size() == 21 && b.substr(0, 5) == "CL774", "Protocol mismatch");
+            check(b.size() == 21 && b.substr(0, 5) == "CL775", "Protocol mismatch");
             auto nonce = randomBytes(16);
             keys(b + nonce, false);
             raw(nonce + mac(proof, "join"));
@@ -424,7 +424,7 @@ class Link {
             s = p;
             configure(s);
             since = t;
-            challenge = "CL774" + randomBytes(16);
+            challenge = "CL775" + randomBytes(16);
             raw(challenge);
             stage = WaitProof;
         }

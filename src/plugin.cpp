@@ -33,6 +33,38 @@ struct App {
     size_t choice = 0;
     std::vector<string> menuIPs;
     bool showFeed = false;
+    Route preview;
+    fs::path planFolder() const {
+        char path[4096]{};
+        XPLMGetSystemPath(path);
+        auto root = fs::u8path(path);
+        check(root.is_absolute(), "Missing simulator path");
+        return root / "Output" / "FMS plans";
+    }
+    void routeMenu(uintptr_t id) {
+        check(s.live(now()), "Connect both seats first");
+        if (id == 10) {
+            check(s.host, "Captain previews the latest .fms");
+            preview = {};
+            preview = Route::latest(planFolder());
+            say(preview.summary() + " / confirm in menu");
+        } else if (id == 11) {
+            check(s.host && preview.ready(), "Preview latest SimBrief .fms first");
+            preview.save(planFolder());
+            s.route.offer(preview, now());
+            preview = {};
+            say("Sharing CO ROUTE " + s.route.plan.id);
+        } else if (id == 12) {
+            check(!s.host, "FO saves the received route");
+            s.route.accept(planFolder());
+            say("Saved / CO ROUTE " + s.route.plan.id);
+        } else {
+            check(s.route.plan.ready(), "No shared route");
+            auto &plan = s.route.plan;
+            say(plan.from + "-" + plan.to + " / " + plan.id +
+                (s.route.confirmed ? " / saved" : " / pending"));
+        }
+    }
     void menuItems() {
         menuIPs = interfaces();
         XPLMClearAllMenuItems(menu);
@@ -48,6 +80,10 @@ struct App {
         add("Captain take control", 5);
         add("Toggle activity strip", 6);
         add("Compare weight and fuel", 9);
+        add("Preview latest SimBrief .fms  /  CAPT", 10);
+        add("Share previewed route  /  CAPT", 11);
+        add("Save shared route  /  FO", 12);
+        add("Show CO ROUTE", 13);
         add("Write interface report to Log.txt", 8);
         add("Disconnect", 7);
         add("Open crew panel", 0);
@@ -89,6 +125,7 @@ struct App {
             XPLMSetWindowIsVisible(banner, 0);
         select(0);
         s.stop();
+        preview = {};
         sim.clear();
         wipe(code);
         page = 0;
@@ -121,6 +158,10 @@ struct App {
         try {
             bool wasActive = s.active;
             sim.tick(now());
+            if (!s.route.notice.empty()) {
+                say(s.route.notice);
+                s.route.notice.clear();
+            }
             if (!wasActive && s.active) {
                 wipe(code);
                 page = 0;
@@ -364,8 +405,8 @@ struct App {
         int bottom, right;
         XPLMGetWindowGeometry(banner, &left, &top, &right, &bottom);
         auto time = now();
-        if (!s.active || (time < until && s.live(time) && sim.mcpAlert.empty() && !s.radio.held &&
-                          !s.radio.remoteKeyed && !s.handingOver() && s.pf.requestedUntil <= time)) {
+        if (!s.active || (time < until && s.live(time) && !s.radio.held && !s.radio.remoteKeyed &&
+                          !s.handingOver() && s.pf.requestedUntil <= time)) {
             box(0, 0, 385, 34, bg);
             box(0, 0, 4, 34, mint);
             text(12, 22, error, white, 360);
@@ -416,7 +457,7 @@ struct App {
             button(185, 388, 148, 23, "Hide panel");
             button(349, 388, 150, 15, "Disconnect");
         } else {
-            text(348, 30, "0.2    /    TEST BUILD", dim);
+            text(348, 30, "0.3    /    TEST BUILD", dim);
             lobby();
         }
         if (now() < until) {
@@ -461,8 +502,9 @@ struct App {
         else if (id >= 1000 && s.live(now())) {
             unsigned i = id - 1000;
             if (s.allowed(s.key(i))) {
+                auto prompt = sim.prompt(i);
                 sim.apply(i, 0);
-                s.command(i, 0, now());
+                s.command(i, 0, now(), prompt);
             }
         }
     }
@@ -562,6 +604,14 @@ void menu(void *, void *arg) {
         }
         if (id == 2) {
             a->menuItems();
+            return;
+        }
+        if (id >= 10 && id <= 13) {
+            try {
+                a->routeMenu(id);
+            } catch (const fs::filesystem_error &) {
+                a->say("Check local Output/FMS plans access");
+            }
             return;
         }
         if (id == 9) {

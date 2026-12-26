@@ -17,7 +17,7 @@ python3 tests/delayed_link.py
 tools/package.sh
 ```
 
-Run `tools/build.sh mac` or `tools/build.sh win` for a single target. The installer archive requires both outputs. `tools/test.sh --wine` additionally compiles and runs the Windows tests via wine64 in an isolated prefix and exercises each platform as the TCP host. The latency harness uses the Python 3 standard library.
+Run `tools/build.sh mac` or `tools/build.sh win` for a single target. The installer archive requires both outputs. `tools/test.sh --wine` additionally compiles and runs the Windows tests via wine64 in an isolated prefix and exercises each platform as the TCP host. The latency harness uses the Python 3 standard library. After compiling the native tests, run `.build/test soak` for the longer 360-cycle two-seat exercise.
 
 The repository excludes SDK files and build caches. Package output is under `dist/`. The optional `tools/publish.command` is a maintainer command for preparing a new private repository in the currently authenticated GitHub user's account. It expects the original clean main branch, a verified local archive and GitHub CLI. It does not install the plugin.
 
@@ -25,7 +25,7 @@ The repository excludes SDK files and build caches. Package output is under `dis
 
 The repository includes the unmodified C source, header and licence of [Monocypher 4.0.3](https://monocypher.org/download/). The upstream release archive was checked against its published SHA-512 digest. The installer carries its notice in `docs/Monocypher-LICENCE.md`.
 
-Protocol 4 uses a fresh 128-bit private invitation, two random challenges, directional HMAC-SHA256 key derivation and separate join and acceptance proofs. The ordered data stream uses [Monocypher authenticated encryption](https://monocypher.org/manual/aead) with independent contexts in each direction and checked sequence numbers. Pairing and frame lengths remain visible. No forward secrecy is claimed. Do not reuse or publish invitations. A paired pilot has authority over shared cockpit inputs. Never invite a stranger.
+Protocol 5 uses a fresh 128-bit private invitation, two random challenges, directional HMAC-SHA256 key derivation and separate join and acceptance proofs. The ordered data stream uses [Monocypher authenticated encryption](https://monocypher.org/manual/aead) with independent contexts in each direction and checked sequence numbers. Pairing and frame lengths remain visible. No forward secrecy is claimed. Do not reuse or publish invitations. A paired pilot has authority over shared cockpit inputs. Never invite a stranger.
 
 ## Implementation notes
 
@@ -37,3 +37,5 @@ Protocol 4 uses a fresh 128-bit private invitation, two random challenges, direc
 
 - The weight adapter uses [X-Plane load station semantics](https://developer.x-plane.com/article/weightbalance-and-load-stations/). It treats virtual one-kilogram stations as legacy payload. It uses locally bounded tank ratios and distinct limits for the two supported airframes. These are simulator sanity checks and do not authorize dispatch or establish real flight limits.
 - The monitoring seat writes FF yoke animation floats after the flight model only if writable. The MCP compares available lamps, windows and X-Plane modes. It never treats a raw autopilot flag as a target. See [X-Plane autopilot datarefs](https://developer.x-plane.com/article/accessing-the-x-plane-autopilot-from-datarefs/).
+
+- The route adapter recognizes [X-Plane 1100 flight plans](https://developer.x-plane.com/article/flightplan-files-v11-fms-file-format/). It revalidates the route on receive, keeps it in memory until local acceptance and uses BLAKE2b to compare the normalized contents. The ten-character name is a display identifier. File reuse requires matching content. No automatic execution, directory creation or file replacement is allowed.

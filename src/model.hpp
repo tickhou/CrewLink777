@@ -111,6 +111,40 @@ inline constexpr const char *systemLamps[] = {"batteryOFF",
 struct CduCheck {
     uint8_t power = unknown;
     uint32_t title = 0, scratch = 0;
+    // Local snapshot only. Send the selected prompt with the physical key,
+    // never the screen text. Slot order is L1..L6, R1..R6.
+    std::array<uint8_t, 12> uplink{};
+    void readPrompts(const char *screen, int h, int w) {
+        uplink = {};
+        if (h != 14 || w < 20 || w > 64)
+            return;
+        auto clean = [](const char *p, int size) {
+            string value;
+            for (int i = 0; i < size; i++) {
+                char ch = p[i];
+                if (ch >= 'a' && ch <= 'z')
+                    ch = char(ch - 'a' + 'A');
+                if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
+                    value += ch;
+            }
+            return value;
+        };
+        auto page = clean(screen, w);
+        bool active = page.rfind("ACT", 0) == 0 || page.rfind("MOD", 0) == 0;
+        if (active)
+            page.erase(0, 3);
+        unsigned route = page.rfind("RTE1", 0) == 0 ? 1 : page.rfind("RTE2", 0) == 0 ? 2 : 0;
+        if (!route || page.find("LEGS") != string::npos || page.find("DATA") != string::npos)
+            return;
+        for (int i = 0; i < 12; i++) {
+            auto value = clean(screen + w * (2 + 2 * (i % 6)) + (i / 6) * (w / 2), w / 2);
+            int action = value == "REQUEST" || value == "RTEREQUEST" ? 1
+                         : value == "LOAD" || value == "RTELOAD"     ? 2
+                                                                     : 0;
+            if (action)
+                uplink[i] = uint8_t(active ? 5 : (route - 1) * 2 + action);
+        }
+    }
     static uint32_t checksum(const char *bytes, int width) {
         // Non-security checksum. Zero denotes a missing or partial read.
         uint32_t sum = 2166136261u;
@@ -422,6 +456,15 @@ inline std::vector<Datum> fields() {
 struct Action {
     string label, path, button;
 };
+inline int cduSlot(const string &label) {
+    if (label.size() != 9 || label.compare(0, 4, "CDU ") || label[5] != ' ' || label[7] != 'K' ||
+        label[8] < '1' || label[8] > '6')
+        return -1;
+    auto unit = string("LRB").find(label[4]);
+    if (unit == string::npos || (label[6] != 'L' && label[6] != 'R'))
+        return -1;
+    return int(unit) * 12 + (label[6] == 'R' ? 6 : 0) + int(label[8] - '1');
+}
 inline std::vector<Action> actions() {
     std::vector<Action> v;
     auto push = [&](string label, string base) {
