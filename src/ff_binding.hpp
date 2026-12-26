@@ -30,7 +30,73 @@ struct FFDetents {
         return out;
     }
 
+    // Fallback for a bounded selector exposing animation plus two step
+    // commands. Never infer a cyclic or a continuous knob's position.
+    static FFDetents discoverSteps(const Datum &d) {
+        FFDetents out;
+        auto spec = ffSelector(d.label);
+        if (!spec || !spec->steps || !d.discrete || d.lo != spec->first || d.hi != spec->last ||
+            d.path != "1-sim/ckpt/" + d.label + "/stat")
+            return {};
+        auto prefix = "1-sim/command/" + d.label + "_switch";
+        auto plus = XPLMFindCommand((prefix + "+").c_str());
+        auto minus = XPLMFindCommand((prefix + "-").c_str());
+        if (!plus || !minus || plus == minus)
+            return {};
+        out.selector = spec;
+        out.plus = plus;
+        out.minus = minus;
+        return out;
+    }
     bool available() const { return selector != nullptr; }
+    bool stepped() const { return plus != nullptr; }
+    bool busy() const { return pending; }
+    void reset() { pending = waiting = sampling = false; }
+    void request(float v, double t) {
+        if (!stepped() || !valid(v))
+            return;
+        if (!pending) {
+            budget = selector->last - selector->first;
+            deadline = t + .55;
+            waiting = false;
+        }
+        desired = v;
+        pending = true;
+    }
+    // Only one physical click can be outstanding. Require the next stable
+    // animation detent before sending another. A silent switch stops here.
+    XPLMCommandRef advance(float v, bool stable, double t, bool &failed) {
+        failed = false;
+        if (!pending)
+            return nullptr;
+        auto stop = [&]() {
+            pending = waiting = false;
+            failed = true;
+            return XPLMCommandRef{};
+        };
+        if (t > deadline)
+            return stop();
+        if (!stable || !valid(v))
+            return nullptr;
+        if (v == desired) {
+            pending = waiting = false;
+            return nullptr;
+        }
+        if (waiting) {
+            if (v == previous)
+                return nullptr;
+            if (v != expected)
+                return stop();
+        }
+        if (!budget)
+            return stop();
+        --budget;
+        waiting = true;
+        previous = v;
+        expected = v + (v < desired ? 1.f : -1.f);
+        deadline = t + .55;
+        return v < desired ? plus : minus;
+    }
 
     // Never turn a fractional animation sample into a detent. A click can
     // cross several exact positions before the lever settles.
@@ -51,7 +117,7 @@ struct FFDetents {
     // Absolute requests can supersede an earlier movement in progress. A
     // bad readback or out-of-range remote value cannot index the table.
     XPLMCommandRef target(double actual, float requested) const {
-        if (!valid(requested) || !(actual >= selector->first && actual <= selector->last) ||
+        if (stepped() || !valid(requested) || !(actual >= selector->first && actual <= selector->last) ||
             actual == requested)
             return nullptr;
         return commands[int(requested) - selector->first];
@@ -61,6 +127,11 @@ struct FFDetents {
     bool valid(float v) const {
         return selector && v >= selector->first && v <= selector->last && v == std::round(v);
     }
+    XPLMCommandRef plus = nullptr, minus = nullptr;
+    float desired = 0, previous = 0, expected = 0;
+    double deadline = 0;
+    int budget = 0;
+    bool waiting = false, pending = false;
     const FFSelector *selector = nullptr;
     std::array<XPLMCommandRef, 8> commands{};
     float sample = 0;

@@ -125,16 +125,23 @@ inline SwitchBinding switchBinding(const Datum &spec, bool ff = true) {
     Ref direct = Ref::input(spec.path);
     if ((!direct.scalar() || !direct.writable) && !spec.alternate.empty())
         direct = Ref::input(spec.alternate);
+    if (ff && ffSelector(spec.label)) {
+        Ref anim("1-sim/ckpt/" + spec.label + "/anim");
+        if (anim.scalar()) {
+            auto directCommand = FFDetents::discover(spec);
+            if (directCommand.available())
+                return {anim, nullptr, directCommand};
+            if (!direct.scalar() || !direct.writable) {
+                auto step = FFDetents::discoverSteps(spec);
+                if (step.available())
+                    return {anim, nullptr, step};
+            }
+        }
+    }
     if (direct.scalar() && direct.writable)
         return {direct};
     if (!ff)
         return {};
-    auto d = FFDetents::discover(spec);
-    if (d.available()) {
-        Ref anim("1-sim/ckpt/" + spec.label + "/anim");
-        if (anim.scalar())
-            return {anim, nullptr, d};
-    }
     // Only exact two-position values can use the toggle fallback. Never
     // toggle a guarded control, or infer a position between detents.
     for (auto base : {"beaconLightSwitch",
@@ -178,7 +185,9 @@ inline SwitchBinding switchBinding(const Datum &spec, bool ff = true) {
 }
 struct CduReader {
     Ref ok, rows, width, symbols;
+    bool center = false;
     void bind(char unit) {
+        center = unit == 'C';
         string prefix = string("1-sim/cdu") + unit + "/";
         ok = Ref(prefix + "ok");
         rows = Ref(prefix + "display/numOfLines");
@@ -203,13 +212,17 @@ struct CduReader {
         int n = int(h * w);
         if (XPLMGetDatab(symbols.h, screen, 0, n) != n)
             return out;
-        out.readPrompts(screen, int(h), int(w));
+        out.readPrompts(screen, int(h), int(w), center);
         out.title = CduCheck::checksum(screen, int(w));
         out.scratch = CduCheck::checksum(screen + n - int(w), int(w));
         return out;
     }
 };
+} // namespace crew
+#include "training.hpp"
+namespace crew {
 struct Simulator {
+    Training training;
     Session &link;
     XPLMCommandRef ptt = nullptr;
     bool xpKeyed = false;
@@ -239,11 +252,39 @@ struct Simulator {
     std::vector<Ref> values;
     std::vector<XPLMCommandRef> toggle;
     std::vector<FFDetents> detents;
+    struct SwitchMotion {
+        Ref anim;
+        double until = 0;
+        float expected = 0;
+        unsigned seen = 0, missing = 0;
+        void expect(float goal, double time) {
+            until = 0;
+            if (!anim.scalar())
+                return;
+            auto v = anim.get();
+            if (!std::isfinite(v) || std::abs(v - goal) < .02)
+                return;
+            expected = goal;
+            until = time + 1.25;
+        }
+        void sample(double time) {
+            if (!until)
+                return;
+            if (std::abs(anim.get() - expected) < .02) {
+                ++seen;
+                until = 0;
+            } else if (time > until) {
+                ++missing;
+                until = 0;
+            }
+        }
+    };
+    std::vector<SwitchMotion> switchMotion;
     std::array<Ref, std::size(systemLamps)> systemRefs{};
     std::array<CduReader, 3> cdu{};
     std::array<CduCheck, 3> lastCdu{};
     std::array<CduCheck, 3> priorCdu{};
-    uint8_t prompt(unsigned id, bool animation = false) const {
+    uint32_t prompt(unsigned id, bool animation = false) const {
         if (!link.profile.ff())
             return 0;
         int slot = cduSlot(link.buttons.at(id).label);
@@ -260,11 +301,12 @@ struct Simulator {
     static constexpr const char *ffDials[]{"hdg", "alt", "spd", "vs"};
     std::array<Ref, 4> angles{}, dialRefs{}, nativeDials{};
     std::array<Ref, 11> lamps{};
-    std::array<Ref, 10> modes{};
+    std::array<Ref, std::size(modePaths)> modes{};
     std::array<Ref, 3> windows{};
     std::array<Ref, 6> columns{};
     Columns rendered{};
     double renderedAt = 0;
+    uint8_t matchedColumns = 0;
     uint32_t renderedEpoch = 0;
     ModeMonitor monitor;
     string mcpAlert;
@@ -283,6 +325,10 @@ struct Simulator {
                 return;
             if (time > watchUntil || localHeld) {
                 unconfirmed++;
+                if (parent && !localHeld) {
+                    parent->warning = "No press seen / " + parent->link.buttons[id].label;
+                    parent->warningUntil = time + 3;
+                }
                 watchUntil = 0;
             } else if (value > .12) {
                 observed++;
@@ -309,7 +355,10 @@ struct Simulator {
         };
         link.set = [this](unsigned i, float v) {
             auto actual = values[i].get();
-            if (detents[i].available()) {
+            switchMotion[i].expect(v, t);
+            if (detents[i].stepped()) {
+                detents[i].request(v, t);
+            } else if (detents[i].available()) {
                 if (auto cmd = detents[i].target(actual, v)) {
                     replaying = true;
                     XPLMCommandOnce(cmd);
@@ -324,12 +373,13 @@ struct Simulator {
             } else if (std::abs(actual - v) > link.specs[i].eps)
                 values[i].set(v);
         };
-        link.allowPrompt = [this](unsigned i, uint8_t remote) {
+        link.allowPrompt = [this](unsigned i, uint32_t remote) {
             auto here = prompt(i);
             if (here == remote && here != 5)
                 return true;
             // Do not queue a load or turn a late LOAD into a second REQUEST.
-            warning = "CHECK CDU / REQUEST or LOAD locally";
+            warning = (here | remote) & 0x80000000u ? "CDU C / service key blocked"
+                                                    : "CHECK CDU / REQUEST or LOAD locally";
             warningUntil = t + 6;
             missed++;
             return false;
@@ -410,7 +460,14 @@ struct Simulator {
         }
         replaying = false;
     }
-    void release() {
+    void release(bool paused = false) {
+        if (!paused)
+            training.stop();
+        for (auto &d : detents)
+            d.reset();
+        for (auto &m : switchMotion)
+            m.until = 0;
+        matchedColumns = 0;
         replaying = true;
         for (auto &h : hooks) {
             h.watchUntil = h.pulseEnd = 0;
@@ -439,10 +496,12 @@ struct Simulator {
                 XPLMUnregisterCommandHandler(h.cmd, capture, 1, &h);
         hooks.clear();
         knobs = {};
+        training = {};
         refs.clear();
         values.clear();
         toggle.clear();
         detents.clear();
+        switchMotion.clear();
         cdu = {};
         angles = {};
         nativeDials = {};
@@ -469,6 +528,10 @@ struct Simulator {
         for (const auto &spec : link.specs) {
             auto entry = switchBinding(spec, ff);
             detents.push_back(entry.detents);
+            SwitchMotion movement;
+            if (ff && ffSelector(spec.label))
+                movement.anim = Ref("1-sim/ckpt/" + spec.label + "/anim");
+            switchMotion.push_back(movement);
             values.push_back(entry.ref);
             toggle.push_back(entry.toggle);
             caps += char(entry.available());
@@ -503,19 +566,19 @@ struct Simulator {
             h.parent = this;
             h.id = i;
             h.cmd = XPLMFindCommand(spec.path.c_str());
-            if (h.cmd) {
-                if (!spec.button.empty())
-                    h.anim = Ref(spec.button);
-                h.pushed = h.anim.get() > .10;
+            if (!spec.button.empty())
+                h.anim = Ref(spec.button);
+            h.pushed = h.anim.get() > .10;
+            if (h.cmd)
                 XPLMRegisterCommandHandler(h.cmd, capture, 1, &h);
-            }
-            caps += char(h.cmd != nullptr);
+            caps += char(h.cmd ? 1 : ff && h.anim.scalar() ? 2 : 0);
         }
         for (auto name :
              {"local_x", "local_y", "local_z", "local_vx", "local_vy", "local_vz", "P", "Q", "R", "q"}) {
             auto &r = ref(string("sim/flightmodel/position/") + name);
             check(r.writable, "Motion datarefs unavailable");
         }
+        training.bind(link.profile);
         loadLimits();
         return caps;
     }
@@ -793,6 +856,7 @@ struct Simulator {
         }
         if (link.profile.ff())
             readLoad(m);
+        training.read(m, t, link.host, (link.other.extra.consent & ExtraSystems::Faults) != 0);
         m.trim = unit("elevator_trim");
         return m;
     }
@@ -803,30 +867,58 @@ struct Simulator {
         else
             link.me.compatible(plane);
         std::ostringstream out;
-        out << "CrewLink 777 0.4.0-alpha.1 / " << plane.model << " XP" << plane.xp << " build "
+        out << "CrewLink 777 0.5.0-alpha.1 / " << plane.model << " XP" << plane.xp << " build "
             << plane.version << "\n"
             << "Interface discovery only. Not a test of aircraft response.\n";
         auto shared = [&](unsigned i) {
             return link.active ? (link.allowed(i) ? " [common]" : " [not paired or superseded]") : "";
         };
+        if (link.active) {
+            const auto &local = link.motion.extra;
+            const auto &other = link.other.extra;
+            out << "Yoke verified write mask: " << unsigned(matchedColumns)
+                << " / remote mask: " << unsigned(link.other.columns.mask) << "\n";
+            auto details = [&](const auto &x, const auto &y, const auto &names) {
+                for (size_t i = 0; i < x.count; ++i)
+                    if (x.has(i) && y.has(i) && x.on(i) != y.on(i))
+                        out << "DIFFERENCE " << names[i] << " / local " << x.on(i) << " peer " << y.on(i)
+                            << "\n";
+            };
+            details(local.ramp, other.ramp, groundLabels);
+            details(local.cautions, other.cautions, cautionNames);
+            details(local.breakers, other.breakers, breakerNames);
+            for (size_t i = 0; i < Breakers::count; ++i)
+                if (local.breakers.has(i))
+                    out << "FF CB " << breakerNames[i]
+                        << (local.allowsPull(i) ? " / candidate pull" : " / compare only") << "\n";
+            details(local.failures, other.failures, failureKeys);
+        }
         if (link.active)
             out << "Paired inputs: " << std::count(link.common.begin(), link.common.end(), char(1))
                 << ". Press samples measure local animation only.\n";
         for (unsigned i = 0; i < link.specs.size(); i++) {
             auto &f = link.specs[i];
             auto b = switchBinding(f, plane.ff());
-            out << (b.detents.available() ? "SET_N"
-                    : b.toggle            ? "TOGGLE"
-                    : b.available()       ? "VALUE"
-                                          : "MISSING")
-                << shared(i) << " " << f.label << " / " << f.path << "\n";
+            out << (b.detents.stepped()     ? "STEP + ANIMATION"
+                    : b.detents.available() ? "SET_N"
+                    : b.toggle              ? "TOGGLE"
+                    : b.available()         ? "VALUE"
+                                            : "MISSING")
+                << shared(i) << " " << f.label << " / " << f.path;
+            if (link.active && i < switchMotion.size() && switchMotion[i].anim.scalar())
+                out << " / animation reached " << switchMotion[i].seen << " / missing "
+                    << switchMotion[i].missing;
+            out << "\n";
         }
         for (unsigned i = 0; i < link.buttons.size(); i++) {
             auto &b = link.buttons[i];
             bool cmd = XPLMFindCommand(b.path.c_str());
             bool anim = !b.button.empty() && Ref(b.button).scalar();
-            out << (cmd ? (anim ? "COMMAND + ANIMATION" : "COMMAND") : "MISSING") << shared(link.key(i))
-                << " " << b.label << " / " << b.path;
+            out << (cmd    ? (anim ? "COMMAND + ANIMATION" : "COMMAND")
+                    : anim ? "OBSERVE ONLY"
+                           : "MISSING")
+                << (link.partialButton(i) ? " [one-way or status only]" : shared(link.key(i))) << " "
+                << b.label << " / " << b.path;
             if (link.active && anim && i < hooks.size()) {
                 const auto &h = hooks[i];
                 out << " / press samples " << h.observed << " / unconfirmed " << h.unconfirmed;
@@ -879,6 +971,27 @@ struct Simulator {
         out << "End CrewLink 777 interface report\n";
         return out.str();
     }
+    unsigned matchMcp(double now) {
+        check(link.host && link.profile.ff() && link.live(now) && !link.handingOver(),
+              "Live FF captain connection required");
+        auto &mine = link.motion;
+        auto &other = link.other;
+        unsigned sent = 0;
+        for (int i = 0; i < 4; ++i) {
+            bool mach = i == 2 && mine.deck.mach();
+            unsigned plus = rotaryCommand(i, true), minus = rotaryCommand(i, false);
+            if (!link.allowed(link.key(plus)) || !link.allowed(link.key(minus)) || !mine.deck.available(i) ||
+                !other.deck.available(i) || (i == 2 && mine.deck.mach() != other.deck.mach()) ||
+                !validDial(i, mine.dials[i], mach) || !validDial(i, other.dials[i], mach) ||
+                std::abs(dialError(i, mine.dials[i], other.dials[i])) <= tolerance(i, mach) ||
+                hooks[plus].localHeld || hooks[minus].localHeld || hooks[plus].remoteHeld ||
+                hooks[minus].remoteHeld)
+                continue;
+            knobs[i].sendTarget(true, mine.dials[i], mach, now);
+            ++sent;
+        }
+        return sent;
+    }
     void observeMcp() {
         auto &m = link.motion;
         auto &p = link.other;
@@ -921,6 +1034,8 @@ struct Simulator {
         if (t < warningUntil && !warning.empty() && mcpAlert.empty())
             mcpAlert = warning;
         auto difference = m.systems.compare(p.systems);
+        if (difference.empty())
+            difference = m.extra.diff(p.extra);
         if (difference != systemDifference) {
             systemDifference = difference;
             systemSince = t;
@@ -929,6 +1044,7 @@ struct Simulator {
             mcpAlert = "CHECK / " + difference;
     }
     void observe() {
+        training.apply(link, t);
         observeMcp();
         balance();
         if (mcpAlert.empty() && !loadProblem.empty())
@@ -939,6 +1055,42 @@ struct Simulator {
                 auto &reg = link.regs[j];
                 bool settling =
                     (toggle[j] && v != 0 && v != 1) || (detents[j].available() && !detents[j].observe(v, t));
+                auto &move = switchMotion[j];
+                auto missedBefore = move.missing;
+                move.sample(t);
+                if (move.missing != missedBefore) {
+                    warning = "Check motion / " + link.specs[j].label;
+                    warningUntil = t + 4;
+                }
+                if (detents[j].busy()) {
+                    if (!link.live(t)) {
+                        detents[j].reset();
+                        move.until = 0;
+                        continue;
+                    }
+                    bool failed = false;
+                    auto cmd = detents[j].advance(v, !settling, t, failed);
+                    if (cmd) {
+                        replaying = true;
+                        XPLMCommandOnce(cmd);
+                        replaying = false;
+                        if (move.until)
+                            move.until = t + .75;
+                    }
+                    if (failed) {
+                        warning = "Check selector / " + link.specs[j].label;
+                        warningUntil = t + 5;
+                        missed++;
+                        reg.quietUntil = 0;
+                        reg.initialized = false;
+                        move.until = 0;
+                        continue;
+                    }
+                    if (detents[j].busy()) {
+                        reg.quietUntil = t + .12;
+                        continue;
+                    }
+                }
                 if (settling || !link.specs[j].valid(v)) {
                     if (reg.quietUntil > 0 && t > reg.quietUntil + 1) {
                         warning = "Unconfirmed / " + link.specs[j].label;
@@ -963,7 +1115,7 @@ struct Simulator {
                 link.local(j, v, t);
             }
         for (auto &h : hooks)
-            if (h.cmd) {
+            if (h.cmd || link.partialButton(h.id)) {
                 const bool groundHold = link.buttons[h.id].groundHold;
                 const bool stopHold = groundHold && (link.flying() || !link.motion.ground ||
                                                      !link.other.ground || !link.live(t));
@@ -1013,6 +1165,7 @@ struct Simulator {
     // Run after physics so local hardware cannot trivially erase the other
     // pilot's column before the cockpit draw. Never override local PF inputs.
     void afterFlightModel(double time) {
+        matchedColumns = 0;
         if (link.live(time))
             for (auto &h : hooks)
                 if (h.watchUntil)
@@ -1021,6 +1174,13 @@ struct Simulator {
             rendered = {};
             renderedAt = 0;
             return;
+        }
+        // Re-apply only the monitoring seat's stock yoke inputs if local
+        // hardware changed them during the physics step.
+        for (int i = 0; i < 2; ++i) {
+            auto &r = ref(control + axis[i]);
+            if (r.scalar() && r.writable && std::abs(r.get() - link.other.stick[i]) > .001)
+                r.set(link.other.stick[i]);
         }
         const auto &source = link.other.columns;
         if (renderedEpoch != link.pf.epoch || time - renderedAt > .18)
@@ -1041,6 +1201,8 @@ struct Simulator {
                 v += alpha * (x - v);
             columns[i].set(v);
             rendered.mask |= bit;
+            if (std::abs(columns[i].get() - v) < .01)
+                matchedColumns |= bit;
         }
         renderedAt = time;
         renderedEpoch = link.pf.epoch;
@@ -1055,7 +1217,7 @@ struct Simulator {
         link.motion = sample();
         link.tick(t, [this]() { observe(); });
         if (!link.live(t)) {
-            release();
+            release(training.paused(link, t));
         } else if (link.flying())
             following = false;
         else

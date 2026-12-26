@@ -107,6 +107,16 @@ inline Bytes mappingId(const std::vector<Datum> &specs, const std::vector<Action
         w.str(b.button);
         w.u8(b.groundHold);
     }
+    for (auto p : breakerNames)
+        w.str(p);
+    for (auto p : failureKeys)
+        w.str(p);
+    for (auto p : groundPaths)
+        w.str(p);
+    for (auto p : cautionNames)
+        w.str(p);
+    for (auto p : modePaths)
+        w.str(p);
     return fingerprint(w.b);
 }
 } // namespace crew

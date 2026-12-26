@@ -11,7 +11,7 @@ if [[ -z "$gh" ]]; then
 fi
 if [[ ! -x "$gh" ]]; then echo "Install GitHub CLI from https://cli.github.com/ first."; exit 1; fi
 test -z "$(git status --porcelain)" || { echo "Uncommitted files. Review the checkout first."; exit 1; }
-tag=v0.4.0-alpha.1
+tag=v0.5.0-alpha.1
 archive=dist/CrewLink777-$tag.zip
 (cd dist && shasum -a 256 -c "../$archive.sha256")
 for member in CrewLink777/mac_x64/CrewLink777.xpl CrewLink777/win_x64/CrewLink777.xpl; do
@@ -33,6 +33,6 @@ git -c credential.helper= -c "credential.helper=!\"$gh\" auth git-credential" pu
 sha=$(git rev-parse main)
 test "$("$gh" api "repos/$repo/commits/main" --jq .sha)" = "$sha"
 if ! "$gh" release view "$tag" -R "$repo" >/dev/null 2>&1; then
-  "$gh" release create "$tag" "$archive" "$archive.sha256" -R "$repo" --target "$sha" --prerelease --title "CrewLink 777 $tag" --notes "Offline test build for Windows x64 and macOS Universal. Includes FF 777 v2, selected Laminar aircraft and a partial ToLiss A321 profile. Use matching protocol 6 builds and follow the offline checklist. Live FF and VATSIM operation remain unverified."
+  "$gh" release create "$tag" "$archive" "$archive.sha256" -R "$repo" --target "$sha" --prerelease --title "CrewLink 777 $tag" --notes "Offline test build for Windows x64 and macOS Universal. Includes FF 777 v2, selected Laminar aircraft and a partial ToLiss A321 profile. Use matching protocol 7 builds and follow the offline checklist. Live FF and VATSIM operation remain unverified."
 fi
 "$gh" release view "$tag" -R "$repo" --json url,assets --jq '{url,assets:[.assets[].name]}'

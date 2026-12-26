@@ -85,6 +85,10 @@ struct App {
         add("Save shared route  /  FO", 12);
         add("Show CO ROUTE", 13);
         add("Check shared controls", 14);
+        add("FF failure scenarios and saved states", 18);
+        add("FF circuit breakers", 19);
+        add("Compare systems and offline training", 16);
+        add("Match MCP targets  /  CAPT", 17);
         add(s.shareCallsign ? "Stop sharing xPilot callsign" : "Share xPilot callsign with crew", 15);
         add("Write interface report to Log.txt", 8);
         add("Disconnect", 7);
@@ -180,11 +184,11 @@ struct App {
             }
             if (banner) {
                 double time = now();
-                bool show =
-                    s.active && (showFeed || !sim.mcpAlert.empty() || !s.live(time) || s.radio.held ||
-                                 s.radio.remoteKeyed || s.handingOver() || s.pf.requestedUntil > time ||
-                                 (!s.history.empty() && time - s.history.front().when < 3 &&
-                                  s.history.front().message.find("control") != string::npos));
+                bool show = s.active && (showFeed || !s.drillCue(time).empty() || !sim.mcpAlert.empty() ||
+                                         !s.live(time) || s.radio.held || s.radio.remoteKeyed ||
+                                         s.handingOver() || s.pf.requestedUntil > time ||
+                                         (!s.history.empty() && time - s.history.front().when < 3 &&
+                                          s.history.front().message.find("control") != string::npos));
                 bool visible = !XPLMGetWindowIsVisible(win) && (show || time < until);
                 if (visible != bool(XPLMGetWindowIsVisible(banner)))
                     XPLMSetWindowIsVisible(banner, visible);
@@ -402,7 +406,12 @@ struct App {
         row(235, "Press motion seen / checks finished", witnessed, witnessed + unconfirmed);
         text(22, 260, "Value readback warnings", dim);
         text(310, 260, std::to_string(sim.missed), sim.missed ? gold : white);
-        text(22, 298, "A shared command can still be ignored by the aircraft.", gold);
+        size_t moved = 0, unseen = 0;
+        for (const auto &f : sim.switchMotion) {
+            moved += f.seen;
+            unseen += f.missing;
+        }
+        row(288, "Switch targets seen / checked", moved, moved + unseen);
         text(22, 324, "Watch both cockpits. No automatic repeat on a missed press.", dim);
         text(22, 357, "Use the plugin menu for the full local Log.txt report.", dim);
     }
@@ -430,7 +439,141 @@ struct App {
         }
         text(22, 369, "Use either 3D cockpit directly. This pad is optional.", dim);
     }
+    void compareFF(FFCheck::Kind kind) {
+        check(s.profile.ff() && s.live(now()) && s.practice(), "Connect FF777 with xPilot offline");
+        char file[512]{}, path[4096]{};
+        XPLMGetNthAircraftModel(0, file, path);
+        try {
+            auto root = std::filesystem::u8path(path).parent_path();
+            check(!root.empty(), "Aircraft path missing");
+            if (kind == FFCheck::Snapshot)
+                s.snapshot.share(FFCheck::snapshot(root, s.me), now());
+            else
+                s.scenario.share(FFCheck::scenarios(root), now());
+        } catch (const std::filesystem::filesystem_error &) {
+            throw std::runtime_error("Check local FF scenario and situation files");
+        }
+    }
+    void breakerPage() {
+        const auto &local = s.motion.extra;
+        const auto &peer = s.other.extra;
+        const auto &fo = s.host ? peer : local;
+        const auto &cap = s.host ? local : peer;
+        auto d = cap.breakers.compare(fo.breakers);
+        text(22, 125, "FF CIRCUIT BREAKERS", mint);
+        text(22, 151,
+             std::to_string(d.common) + " readable on both sides     /     " +
+                 std::to_string(fo.pairedPulls(cap)) + " FO pull candidates");
+        text(22, 180,
+             d.different ? std::to_string(d.different) +
+                               (d.different == 1 ? " mismatch / " : " mismatches / ") + breakerNames[d.first]
+             : d.common ? "Observed positions match"
+                        : "No common FF positions",
+             d.different ? gold : dim);
+        box(22, 203, 477, 1, rule);
+        text(22, 228, "OFFLINE     /     CAPT to FO", mint);
+        text(22, 250, "Both opt in while parked. Only new single pulls can follow.", dim);
+        text(22, 273, "Can disable equipment. Reset manually in each aircraft.", gold);
+        bool on = (sim.training.consent & ExtraSystems::Pulls) != 0;
+        bool shared = (peer.consent & ExtraSystems::Pulls) != 0;
+        button(
+            22, 292, 240, 57, string("FF breaker pulls / ") + (on ? (shared ? "ON" : "WAITING") : "OFF"), on,
+            on || (s.live(now()) && s.practice() && local.parked && peer.parked && fo.pairedPulls(cap) > 0));
+        text(22, 353,
+             sim.training.cb.result.empty() ? "Check each breaker and its system in FF."
+                                            : sim.training.cb.result,
+             dim, 475);
+    }
+    void ffFaults() {
+        auto t = now();
+        bool enabled = s.live(t) && s.practice();
+        text(22, 125, "FF FAILURE SCENARIOS   /   OFFLINE", mint);
+        text(22, 148, "Save the same native FF scenario on both EFBs.", dim);
+        button(22, 159, 224, 54, "Compare saved files", false, enabled);
+        button(259, 159, 240, 55, "5 s ACTIVATE cue / CAPT", false,
+               s.host && s.scenarioMatches(t) && s.activateAt + 8 < t);
+        auto cue = s.drillCue(t);
+        text(22, 211, !cue.empty() ? cue : s.scenario.result(FFCheck::Scenario, t),
+             s.scenarioMatches(t) ? mint : gold, 475);
+        text(22, 233, "Both press ACTIVATE in FF. The cue cannot trigger a failure.", dim, 475);
+        box(22, 249, 477, 1, rule);
+        text(22, 272, "FF SAVED STATES   /   MANUAL CHECK", mint);
+        text(22, 294, "In FF Situations, save a fresh CLCHECK on each aircraft.", dim);
+        button(22, 306, 224, 56, "Compare CLCHECK", false, enabled);
+        text(260, 326, "Reads saved failure flags only", dim, 237);
+        text(22, 361, enabled ? s.snapshot.result(FFCheck::Snapshot, t) : "Offline connection required",
+             s.snapshot.fresh(t) && s.snapshot.local.id == s.snapshot.peer.id &&
+                     s.snapshot.local.states == s.snapshot.peer.states
+                 ? mint
+                 : gold,
+             475);
+    }
+    void systems() {
+        auto &mine = s.motion.extra;
+        auto &other = s.other.extra;
+        auto paired = mine.consent & other.consent;
+        text(22, 127, "SYSTEMS", mint);
+        text(236, 127, "COMMON", dim);
+        text(330, 127, "DIFFERENCES", dim);
+        auto row = [&](int y, string name, auto d, auto &names) {
+            text(22, y, name, white, 210);
+            text(238, y, std::to_string(d.common), d.common ? white : dim);
+            text(332, y,
+                 !d.common     ? "--"
+                 : d.different ? std::to_string(d.different) + " / " + names[d.first]
+                               : "0",
+                 d.different ? gold
+                 : d.common  ? mint
+                             : dim,
+                 165);
+        };
+        row(155, "Ground and doors", mine.ramp.compare(other.ramp), groundLabels);
+        row(180, "FF fault lights", mine.cautions.compare(other.cautions), cautionNames);
+        row(205, "XP failure switches", mine.failures.compare(other.failures), failureKeys);
+        unsigned seen = 0, diffs = 0;
+        string mode;
+        for (unsigned i = 0; i < std::size(modeNames); ++i) {
+            auto a = s.motion.deck.modes[i], b = s.other.deck.modes[i];
+            if (a == unknown || b == unknown)
+                continue;
+            ++seen;
+            if (a != b && !diffs++)
+                mode = modeNames[i];
+        }
+        text(22, 230, "Autopilot states");
+        text(238, 230, std::to_string(seen));
+        text(332, 230,
+             !seen   ? "--"
+             : diffs ? std::to_string(diffs) + " / " + mode
+                     : "0",
+             diffs  ? gold
+             : seen ? mint
+                    : dim,
+             165);
+        box(22, 247, 477, 1, rule);
+        text(22, 269, "OFFLINE TRAINING     /     CAPT to FO", mint);
+        text(22, 290, "Both opt in while parked. New failures can affect flight.", dim);
+        bool ready = s.live(now()) && s.practice() && mine.parked && other.parked;
+        auto toggle = [&](int x, int id, uint8_t flag, string label) {
+            bool on = (sim.training.consent & flag) != 0;
+            string state = on ? (paired & flag ? "ON" : "WAITING") : "OFF";
+            button(x, 302, 230, id, label + "  /  " + state, on, ready || on);
+        };
+        toggle(22, 52, ExtraSystems::Ground, "GPU + chocks");
+        toggle(269, 53, ExtraSystems::Faults, "XP failures");
+        text(22, 359,
+             !s.practice() ? "Unavailable while xPilot is connected"
+             : !ready      ? "Park both aircraft and set both parking brakes"
+                           : "Only common, readable indications are compared.",
+             dim);
+    }
     void pad() {
+        if (page == 8)
+            return breakerPage();
+        if (page == 7)
+            return ffFaults();
+        if (page == 6)
+            return systems();
         if (page == 5 || (!s.profile.ff() && page == 2))
             return coverage();
         if (!s.profile.ff())
@@ -479,6 +622,34 @@ struct App {
                  " readback warnings",
              dim);
     }
+    // A compact pilot-input display stays usable when the FF mesh is
+    // hidden or the aircraft exports read-only animation channels.
+    void yoke(float roll, float pitch) {
+        auto angle = roll * 1.42;
+        auto segment = [&](double x, double y, double dx, double dy, Color color) {
+            const double h = 1.45 / std::hypot(dx, dy);
+            glColor4f(color.r, color.g, color.b, 1);
+            glBegin(GL_QUADS);
+            auto point = [&](double u, double v) {
+                glVertex2i(left + 359 + int(std::lround(u * std::cos(angle) - v * std::sin(angle))),
+                           top - 17 - int(std::lround(u * std::sin(angle) + v * std::cos(angle))));
+            };
+            point(x - dy * h, y + dx * h);
+            point(x + dx - dy * h, y + dy + dx * h);
+            point(x + dx + dy * h, y + dy - dx * h);
+            point(x + dy * h, y - dx * h);
+            glEnd();
+        };
+        box(336, 6, 1, 22, rule);
+        segment(-10, 2, 20, 0, white);
+        for (int sign : {-1, 1}) {
+            segment(sign * 10, 4, 0, -10, mint);
+            segment(sign * 10, -5, -sign * 3, 0, mint);
+            segment(sign * 10, 3, -sign * 6, 3, white);
+        }
+        box(373, 6, 2, 22, rule);
+        box(371, 16 + int(std::round(10 * pitch)), 6, 3, gold);
+    }
     void drawBanner() {
         int bottom, right;
         XPLMGetWindowGeometry(banner, &left, &top, &right, &bottom);
@@ -496,6 +667,8 @@ struct App {
             activity = s.history.front().message;
         if (!sim.mcpAlert.empty())
             activity = sim.mcpAlert;
+        if (!s.drillCue(time).empty())
+            activity = s.drillCue(time);
         if (s.radio.held || s.radio.remoteKeyed)
             activity = s.pttStatus();
         if (waiting)
@@ -505,7 +678,11 @@ struct App {
         box(0, 0, 385, 34, bg);
         box(0, 0, 4, 34, s.live(time) ? mint : gold);
         text(13, 22, s.handingOver() ? "PENDING" : s.pf.fo ? "PF   FO" : "PF   CAPT", mint, 85);
-        text(105, 22, activity, waiting || !s.live(time) || !sim.mcpAlert.empty() ? gold : white, 270);
+        bool monitoring = s.live(time) && !s.flying();
+        text(105, 22, activity, waiting || !s.live(time) || !sim.mcpAlert.empty() ? gold : white,
+             monitoring ? 226 : 270);
+        if (monitoring)
+            yoke(s.other.stick[1], s.other.stick[0]);
     }
     void draw() {
         int b, r;
@@ -539,7 +716,7 @@ struct App {
             button(185, 388, 148, 23, "Hide panel");
             button(349, 388, 150, 15, "Disconnect");
         } else {
-            text(348, 30, "0.4    /    TEST BUILD", dim);
+            text(348, 30, "0.5    /    TEST BUILD", dim);
             lobby();
         }
         if (now() < until) {
@@ -586,6 +763,14 @@ struct App {
             firstButton -= 20;
         else if (id == 51 && firstButton + 20 < s.buttons.size())
             firstButton += 20;
+        else if (id == 54 || id == 56)
+            compareFF(id == 54 ? FFCheck::Scenario : FFCheck::Snapshot);
+        else if (id == 55)
+            s.countdown(now());
+        else if (id == 57)
+            sim.training.toggle(s, ExtraSystems::Pulls, now());
+        else if (id == 52 || id == 53)
+            sim.training.toggle(s, id == 52 ? ExtraSystems::Ground : ExtraSystems::Faults, now());
         else if (id >= 1000 && s.live(now())) {
             unsigned i = id - 1000;
             if (s.allowed(s.key(i))) {
@@ -705,6 +890,23 @@ void menu(void *, void *arg) {
             check(a->s.active, "Connect first");
             a->page = a->s.profile.ff() ? 5 : 2;
             a->show();
+            return;
+        }
+        if (id == 18 || id == 19) {
+            check(a->s.active && a->s.profile.ff(), "Connect both FF777 seats first");
+            a->page = id == 18 ? 7 : 8;
+            a->show();
+            return;
+        }
+        if (id == 16) {
+            check(a->s.active, "Connect first");
+            a->page = 6;
+            a->show();
+            return;
+        }
+        if (id == 17) {
+            unsigned n = a->sim.matchMcp(now());
+            a->say(n ? "MCP targets sent / verify both sides" : "No shared, open MCP targets to match");
             return;
         }
         if (id == 15) {

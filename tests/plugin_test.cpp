@@ -75,8 +75,8 @@ int XPLMGetDatavf(XPLMDataRef r, float *to, int offset, int n) {
     std::copy_n(get(r).vec.begin() + offset, n, to);
     return n;
 }
-int XPLMGetDatavi(XPLMDataRef, int *out, int, int) {
-    *out = 0;
+int XPLMGetDatavi(XPLMDataRef r, int *out, int, int) {
+    *out = int(get(r).v);
     return 1;
 }
 void XPLMSetDatavf(XPLMDataRef r, float *from, int offset, int n) {
@@ -217,13 +217,15 @@ void glColor4f(GLfloat, GLfloat, GLfloat, GLfloat) {
 }
 void glBegin(GLenum) {
 }
+int vertices = 0;
 void glVertex2i(GLint, GLint) {
+    ++vertices;
 }
 void glEnd() {
 }
 // Two independent fake dataref and command registries. Frames pass through
 // the real TCP transport and both simulator adapters, without panel clicks.
-void twinCockpits() {
+void twinCockpits(Identity plane) {
     Session captain, officer;
     Simulator left(captain), right(officer);
     data.clear();
@@ -236,6 +238,12 @@ void twinCockpits() {
     const string pitch = "1-sim/ckpt/leftYokePitch/anim";
     const string roll = "sim/cockpit2/controls/yoke_roll_ratio";
     const string beacon = "1-sim/ckpt/beaconLightSwitch/stat";
+    const string selector = "1-sim/ckpt/foHsiRangeSwitch/anim";
+    const string raise = "1-sim/command/foHsiRangeSwitch_switch+";
+    const string lower = "1-sim/command/foHsiRangeSwitch_switch-";
+    const string beaconAnim = "1-sim/ckpt/beaconLightSwitch/anim";
+    data[selector].v = 0;
+    data[beaconAnim].v = 0;
     const string lnav = "1-sim/command/mcpLnavButton_button";
     const string weather = "1-sim/command/foHsiWxrButton_button";
     const string page = "1-sim/command/mfdPageFctlButtom_button";
@@ -257,7 +265,7 @@ void twinCockpits() {
     const string brake = left.control + "parking_brake_ratio",
                  ground = "sim/flightmodel/failures/onground_any";
     data[brake].v = 1;
-    data["sim/aircraft/view/acf_ICAO"] = {xplmType_Data, 0, "B77W"};
+    data["sim/aircraft/view/acf_ICAO"] = {xplmType_Data, 0, plane.model};
     data["sim/aircraft/overflow/acf_tank_rat"] = {xplmType_FloatArray, 0, "", {.215f, .57f, .215f}};
     data[Simulator::emptyPath].v = 150000;
     data[Simulator::tankPath] = {xplmType_FloatArray, 0, "", {18000, 24000, 18000}};
@@ -282,11 +290,47 @@ void twinCockpits() {
     data["1-sim/cduL/display/numOfLines"].v = 14;
     data["1-sim/cduL/display/numOfSymbolsInLine"].v = 24;
     data[symbols] = {xplmType_Data, 0, pageText("RTE 1", "<REQUEST")};
+    const string groundKey = "1-sim/command/cduBLK3_button", groundAnim = "1-sim/ckpt/cduBLK3/anim";
+    const string centerText = "1-sim/cduC/display/symbols";
+    data["1-sim/cduC/ok"].v = 1;
+    data["1-sim/cduC/display/numOfLines"].v = 14;
+    data["1-sim/cduC/display/numOfSymbolsInLine"].v = 24;
+    data[centerText] = {xplmType_Data, 0, pageText("GROUND", "<POWER")};
+    const string failure = "sim/operation/failures/rel_genera0",
+                 scheduled = "sim/operation/failures/rel_genera1";
+    const string oldFailure = "sim/operation/failures/rel_auto_servos";
+    const string timed = "sim/operation/failures/rel_com1";
+    const string paused = "sim/time/paused";
+    data[timed].type = xplmType_Int;
+    data[paused].type = xplmType_Int;
+    for (auto &f : {failure, scheduled, oldFailure})
+        data[f].type = xplmType_Int;
+    const string gpu = groundPaths[0], chock = groundPaths[1], door = groundPaths[5];
+    const string chockOn = "sim/flight_controls/install_chocks",
+                 chockOff = "sim/flight_controls/remove_chocks";
+    data[door].v = 0;
+    data[gpu].type = xplmType_Int;
+    data[chock].type = xplmType_IntArray;
+    cmds[chockOn] = {};
+    cmds[chockOff] = {};
+    data["xpilot/login/status"].type = xplmType_Int;
+    data["sim/cockpit2/autopilot/flare_status"].type = xplmType_Int;
+    const string cb = "1-sim/ckpt/cb/cduL/anim", readOnly = "1-sim/ckpt/cb/cduR/anim";
+    const string cbOn = "1-sim/command/cb/cduL_set_1", cbOff = "1-sim/command/cb/cduL_set_0";
+    data[cb].v = 0;
+    data[readOnly].v = 0;
+    cmds[cbOn] = {};
+    cmds[cbOff] = {};
     auto otherData = data;
+    otherData[oldFailure].v = 6;
+    otherData[scheduled].v = 3;
     otherData[Simulator::tankPath].vec = {12000, 0, 12000};
     otherData[Simulator::payloadPath].v = 21000;
     otherData[Simulator::cgPath].v = .12;
     auto otherCommands = cmds;
+    const string partialKey = "1-sim/command/mcpLocButton_button",
+                 partialAnim = "1-sim/ckpt/mcpLocButton/anim";
+    otherCommands.erase(partialKey);
     auto swapSeat = [&] {
         data.swap(otherData);
         cmds.swap(otherCommands);
@@ -294,12 +338,12 @@ void twinCockpits() {
     double t = now();
     auto pin = newCode();
     int port = 57000 + int(uint8_t(randomBytes(1)[0]));
-    Identity plane{"B77W", "020613", 12};
-    captain.start(true, "127.0.0.1", pin, plane, left.bind(), t, port);
+    captain.start(true, "127.0.0.1", pin, plane, left.bind(plane), t, port);
     swapSeat();
-    officer.start(false, "127.0.0.1", pin, plane, right.bind(), t, port);
+    officer.start(false, "127.0.0.1", pin, plane, right.bind(plane), t, port);
     swapSeat();
-    int applied = 0;
+    int applied = 0, otherApplied = 0, rangeSteps = 0;
+    bool rangeResponds = true;
     auto step = [&](int count) {
         while (count--) {
             t += .034;
@@ -311,16 +355,52 @@ void twinCockpits() {
             data[alt].v += delta * 100;
             data[knob].v += delta * 5;
             applied += delta;
+            int rangeDelta = cmds[raise].pressed - cmds[lower].pressed - rangeSteps;
+            rangeSteps += rangeDelta;
+            if (rangeResponds)
+                data[selector].v += rangeDelta;
+            data[beaconAnim].v = data[beacon].v;
             swapSeat();
             total();
             right.tick(t);
             right.afterFlightModel(t);
+            int moved = cmds[up].pressed - cmds[down].pressed - otherApplied;
+            data[alt].v += moved * 100;
+            data[knob].v += moved * 5;
+            otherApplied += moved;
             swapSeat();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     };
     step(20);
     assert(captain.live(t) && officer.live(t));
+    auto snapshot = [](int state) {
+        return FFCheck::parseSnapshot("[failList/1]\ninfo>str=Test display fault\nstate>num=" +
+                                      std::to_string(state) + ".000000\n[failList/1/group]\n1>str=test\n");
+    };
+    captain.snapshot.share(snapshot(0), t);
+    officer.snapshot.share(snapshot(1), t);
+    FFCheck scenario;
+    scenario.id = fingerprint("native test event A");
+    captain.scenario.share(scenario, t);
+    officer.scenario.share(scenario, t);
+    step(6);
+    assert(captain.snapshot.result(FFCheck::Snapshot, t) == "1 mismatch / Test display fault");
+    assert(officer.snapshot.result(FFCheck::Snapshot, t) == "1 mismatch / Test display fault");
+    assert(captain.scenarioMatches(t) && officer.scenarioMatches(t));
+    captain.countdown(t);
+    step(6);
+    assert(captain.drillCue(t) == officer.drillCue(t) &&
+           captain.drillCue(t).find("ACTIVATE") != string::npos);
+    assert(std::abs(captain.activateAt - officer.activateAt) < .12);
+    step(26);
+    officer.snapshot.share(snapshot(0), t);
+    scenario.id = fingerprint("different native event");
+    officer.scenario.share(scenario, t);
+    step(6);
+    assert(!captain.scenarioMatches(t) && captain.drillCue(t).empty());
+    assert(captain.snapshot.result(FFCheck::Snapshot, t) == "1 saved states match");
+    std::cout << "FF scenario comparison, timed EFB cue and mismatched saved fault detection passed\n";
     const string reverse = "1-sim/comm/thrustReverseHoldRegular1";
     swapSeat();
     XPLMCommandBegin(XPLMFindCommand(reverse.c_str()));
@@ -388,6 +468,74 @@ void twinCockpits() {
     push3();
     assert(cmds[key3].pressed == 2);
     std::cout << "Native RTE REQUEST, LOAD, delayed prompt, inactive slot and active-route guard passed\n";
+    auto pushCenter = [&] {
+        otherData[groundAnim].v = 1;
+        step(4);
+        otherData[groundAnim].v = 0;
+        step(8);
+    };
+    pushCenter();
+    assert(cmds[groundKey].pressed == 1);
+    otherData[centerText].bytes = pageText("GROUND", "<PUSHBACK");
+    step(4);
+    pushCenter();
+    assert(cmds[groundKey].pressed == 1 && left.warning.find("service") != string::npos);
+    otherData[centerText].bytes = data[centerText].bytes;
+    step(4);
+    pushCenter();
+    assert(cmds[groundKey].pressed == 2);
+    assert(captain.partialButton(3) && officer.partialButton(3));
+    otherData[partialAnim].v = 1;
+    step(4);
+    otherData[partialAnim].v = 0;
+    step(12);
+    assert(cmds[partialKey].pressed == 1);
+    data[partialAnim].v = 1;
+    step(4);
+    data[partialAnim].v = 0;
+    step(4);
+    assert(!otherCommands.count(partialKey));
+    assert(officer.history.front().message.find("NO COMMAND") != string::npos);
+    unsigned rangeIndex = 0, beaconIndex = 0;
+    for (unsigned i = 0; i < captain.specs.size(); ++i) {
+        if (captain.specs[i].label == "foHsiRangeSwitch")
+            rangeIndex = i;
+        if (captain.specs[i].label == "beaconLightSwitch")
+            beaconIndex = i;
+    }
+    assert(rangeIndex && beaconIndex && left.detents[rangeIndex].stepped());
+    assert(left.switchMotion[beaconIndex].seen == 1);
+    otherData[selector].v = .45;
+    step(6);
+    assert(cmds[raise].pressed == 0);
+    otherData[selector].v = 4;
+    step(25);
+    assert(cmds[raise].pressed == 4 && data[selector].v == 4 && left.switchMotion[rangeIndex].seen == 1);
+    assert(otherCommands[raise].pressed == 0 && otherCommands[lower].pressed == 0);
+    otherData[selector].v = 1;
+    step(25);
+    assert(data[selector].v == 1 && cmds[lower].pressed == 3 && left.switchMotion[rangeIndex].seen == 2);
+    rangeResponds = false;
+    otherData[selector].v = 5;
+    step(35);
+    assert(cmds[raise].pressed == 5 && data[selector].v == 1 && !left.detents[rangeIndex].busy());
+    assert(left.warning.find("selector") != string::npos);
+    std::cout << "Mouse-driven switch animation, feedback per step, reversal and no retry passed\n";
+    std::cout << "CDU3 service keys and asymmetric animation-only buttons passed\n";
+    data[alt].v = 11600;
+    step(12);
+    assert(otherData[alt].v == 11300);
+    assert(left.matchMcp(t) == 1);
+    step(30);
+    assert(otherData[alt].v == 11600 && otherApplied == 3);
+    assert(left.matchMcp(t) == 0);
+    data["sim/cockpit2/autopilot/flare_status"].v = 2;
+    step(45);
+    assert(right.monitor.warning.find("FLARE") != string::npos);
+    otherData["sim/cockpit2/autopilot/flare_status"].v = 2;
+    step(4);
+    assert(right.monitor.warning.empty());
+    std::cout << "MCP re-alignment and armed/captured state disagreement passed\n";
     officer.control(t);
     step(4);
     captain.control(t);
@@ -398,7 +546,15 @@ void twinCockpits() {
     otherData[roll].v = -.5;
     step(14);
     assert(std::abs(data[wheel].v + 30) < .01 && std::abs(data[pitch].v - 14) < .01);
+    assert(data[roll].v == -.5 && (left.matchedColumns & 17) == 17);
+    data[roll].v = .4;
+    left.afterFlightModel(t);
     assert(data[roll].v == -.5);
+    left.columns[4].writable = false;
+    data[wheel].v = 45;
+    step(4);
+    assert(!(left.matchedColumns & 16) && data[wheel].v == 45 && captain.other.stick[1] == -.5);
+    left.columns[4].writable = true;
     captain.takeControl(t);
     otherData[wheel].v = 80;
     otherData[roll].v = 1;
@@ -444,14 +600,129 @@ void twinCockpits() {
     assert(right.rejected == 2 && right.loadProblem == "FF LOAD WRITE REJECTED");
     assert(otherData[Simulator::stationPath].vec[0] == 9000);
     std::cout << "Load tests: CG, payload, tanks, gross, stations, limits, flight lock and readback passed\n";
+    data[door].v = 1;
+    step(4);
+    assert(officer.motion.extra.diff(officer.other.extra) == "DOOR L1" && otherData[door].v == 0);
+    data[door].v = 0;
+    assert(officer.motion.extra.pairedPulls(officer.other.extra) == 1);
+    left.training.toggle(captain, ExtraSystems::Pulls, t);
+    data[cb].v = 1;
+    step(7);
+    assert(otherCommands[cbOn].pressed == 0);
+    swapSeat();
+    right.training.toggle(officer, ExtraSystems::Pulls, t);
+    swapSeat();
+    step(8);
+    assert(otherCommands[cbOn].pressed == 0);
+    data[cb].v = 0;
+    step(4);
+    data[cb].v = 1;
+    step(4);
+    assert(otherCommands[cbOn].pressed == 1 && otherData[cb].v == 0);
+    otherData[cb].v = 1;
+    step(6);
+    assert(right.training.cb.result.find("moved") != string::npos);
+    data[cb].v = 0;
+    step(33);
+    assert(!otherCommands[cbOff].pressed && otherData[cb].v == 1);
+    otherData[cb].v = 0;
+    data[readOnly].v = 1;
+    step(4);
+    assert(otherData[readOnly].v == 0 && right.training.cb.result.find("Manual") != string::npos);
+    data[readOnly].v = 0;
+    data[cb].v = 1;
+    step(39);
+    assert(otherCommands[cbOn].pressed == 2 && right.training.cb.result.find("Check") != string::npos);
+    data[cb].v = 0;
+    step(3);
+    std::cout
+        << "FF CB dual consent, pull confirmation, unavailable command, no automatic reset or retry passed\n";
+    left.training.toggle(captain, ExtraSystems::Ground, t);
+    left.training.toggle(captain, ExtraSystems::Faults, t);
+    step(4);
+    data[failure].v = 6;
+    data[gpu].v = 1;
+    step(12);
+    assert(otherData[failure].v == 0 && otherData[gpu].v == 0);
+    for (auto bits : officer.other.extra.failures.known)
+        assert(!bits);
+    data[failure].v = 0;
+    data[gpu].v = 0;
+    step(12);
+    swapSeat();
+    right.training.toggle(officer, ExtraSystems::Ground, t);
+    right.training.toggle(officer, ExtraSystems::Faults, t);
+    swapSeat();
+    step(12);
+    data[timed].v = 3;
+    step(12);
+    assert(otherData[timed].v == 0);
+    data[paused].v = 1;
+    step(6);
+    assert(!captain.live(t) && !officer.live(t));
+    data[timed].v = 6;
+    data[failure].v = 6;
+    step(12);
+    assert(otherData[timed].v == 0 && otherData[failure].v == 0);
+    data[paused].v = 0;
+    step(6);
+    assert(otherData[timed].v == 6 && otherData[failure].v == 6);
+    data[timed].v = 0;
+    data[failure].v = 0;
+    step(18);
+    assert(otherData[timed].v == 0 && otherData[failure].v == 0);
+    std::cout << "Paused XP failure setup, scheduled CAPT fault and joint two-fault delivery passed\n";
+    data[gpu].v = 1;
+    data[chock].v = 1;
+    for (auto &f : {failure, oldFailure, scheduled})
+        data[f].v = 6;
+    step(18);
+    assert(otherData[gpu].v == 1 && otherCommands[chockOn].pressed == 1);
+    assert(otherData[failure].v == 6 && otherData[oldFailure].v == 6 && otherData[scheduled].v == 3);
+    otherData[chock].v = 1;
+    for (auto &f : {failure, oldFailure, scheduled})
+        data[f].v = 0;
+    data[chock].v = 0;
+    step(18);
+    assert(otherCommands[chockOff].pressed == 1);
+    assert(otherData[failure].v == 0 && otherData[oldFailure].v == 6 && otherData[scheduled].v == 3);
+    data[ground].v = otherData[ground].v = 0;
+    data[gpu].v = 0;
+    step(10);
+    assert(otherData[gpu].v == 1);
+    data[ground].v = otherData[ground].v = 1;
+    step(10);
+    assert(otherData[gpu].v == 1);
+    data[failure].v = 6;
+    step(12);
+    assert(otherData[failure].v == 6);
+    data["xpilot/login/status"].v = 1;
+    step(8);
+    assert(otherData[failure].v == 0 && otherData[oldFailure].v == 6 && otherData[scheduled].v == 3);
+    assert(!left.training.consent && !right.training.consent);
+    data["xpilot/login/status"].v = 0;
+    data[failure].v = 0;
+    step(12);
+    left.training.toggle(captain, ExtraSystems::Faults, t);
+    swapSeat();
+    right.training.toggle(officer, ExtraSystems::Faults, t);
+    swapSeat();
+    step(12);
+    data[failure].v = 6;
+    step(12);
+    assert(otherData[failure].v == 6);
+    std::cout
+        << "Ground checks, chocks, GPU, dual consent, preserved local failures, xPilot lockout passed\n";
     captain.stop();
     left.clear();
     swapSeat();
     officer.stop();
+    assert(data[failure].v == 0 && data[oldFailure].v == 6 && data[scheduled].v == 3);
     right.clear();
     swapSeat();
     assert(registered == 0);
-    std::cout << "Twin mock cockpits: FO mouse to CAPT MCP, EFIS, MFD, CDU and lights, Yoke handoff and "
+    std::cout << plane.model << " XP" << plane.xp
+              << " Twin mock cockpits: FO mouse to CAPT MCP, EFIS, MFD, CDU and lights, Yoke handoff and "
                  "takeover passed\n";
 }
 // Two different registries and a loopback socket. Send a real command
@@ -621,6 +892,7 @@ void bindingChecks() {
     session.clock.last = sim.t;
     sim.observe();
     assert(sim.hooks[index].unconfirmed == 1 && press.pressed == 2 && press.released == 2);
+    assert(sim.warning.find("No press seen") != string::npos);
     assert(session.events.empty());
     session.stop();
     sim.bind({"B738", "B738-0123456789ABCDEF", 12});
@@ -722,6 +994,22 @@ int main() {
     menu(nullptr, reinterpret_cast<void *>(14));
     assert(a->page == 5);
     a->draw();
+    menu(nullptr, reinterpret_cast<void *>(16));
+    assert(a->page == 6);
+    a->draw();
+    menu(nullptr, reinterpret_cast<void *>(18));
+    assert(a->page == 7);
+    a->draw();
+    menu(nullptr, reinterpret_cast<void *>(19));
+    assert(a->page == 8);
+    a->draw();
+    s.host = false;
+    int startVertices = vertices;
+    s.other.stick = {.5f, -.2f, 0};
+    a->until = 0;
+    a->drawBanner();
+    assert(vertices > startVertices + 8);
+    a->page = 5;
     menu(nullptr, reinterpret_cast<void *>(15));
     assert(a->s.shareCallsign);
     menu(nullptr, reinterpret_cast<void *>(15));
@@ -903,7 +1191,9 @@ int main() {
     XPluginDisable();
     XPluginStop();
     assert(windowCount == 0 && loops == 0 && registered == 0);
-    twinCockpits();
+    twinCockpits({"B77W", "020613", 12});
+    twinCockpits({"B772", "020613", 12});
+    twinCockpits({"B772", "020607", 11});
     bindingChecks();
     otherCockpits();
     std::cout << "3D knob, button duration, bounded Yoke writes, switch feedback and MCP lamp check passed\n";

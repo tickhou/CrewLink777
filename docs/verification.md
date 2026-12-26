@@ -1,4 +1,4 @@
-# Verification • 0.4.0-alpha.1
+# Verification • 0.5.0-alpha.1
 
 This is an offline test build. Passing transport and mock tests does not establish actual aircraft compatibility or flight stability.
 
@@ -8,7 +8,7 @@ This is an offline test build. Passing transport and mock tests does not establi
 | Windows x64 PE plugin | Cross-built with Zig, XPLM imports and five exported entry points inspected |
 | Native macOS session tests | Passed with AddressSanitizer and UndefinedBehaviorSanitizer |
 | Windows session tests | Passed via Wine on the same Mac |
-| Model checks | 855 model checks per platform including malformed and truncated packets, motion bounds, version and variant gates, pilot roles and private IP ranges |
+| Model checks | 1,168 model checks per platform including malformed and truncated packets, motion bounds, version and variant gates, pilot roles and private IP ranges |
 | Loopback | 10,000 simulated ticks per platform after initial sync without spurious repeated writes in the fixture |
 | Longer native loopback | 108,000 active ticks representing 3,672 simulated seconds. 360 cycles of handoff, Captain takeover, priority PTT, radio tuning, button delivery and route digest checks. |
 | Control tests | Wrong code, mismatch before writes, concurrent edits, pilot handoff, immediate cancellation, held events, pause, duplicate visible FO guard, timeout |
@@ -27,6 +27,12 @@ This is an offline test build. Passing transport and mock tests does not establi
 | Extra aircraft | 11 simulated XP/profile combinations through two mock registries and TCP. Command callbacks, single-engine throttle, indexed mixture, flap state, yoke authority and no FF-only writes checked. |
 | Aircraft identification | Read-only local scan recognized 9 XP12 and 6 XP11 definitions across Laminar and ToLiss variants. AI, seaplane, 737 mod and wrong simulator variants excluded. Matching counts with shuffled command IDs rejected before writes. |
 | Callsign and logs | Hidden by default, explicit one-sided opt-in and hiding again checked. Local interface report fixture excludes the sample callsign and aircraft path. |
+| FF native snapshots | Parsed 1,225 state records from an actual local XP12 777-300ER save and 1,217 from an XP11 777-200ER save. The comparison packets round-tripped in memory. |
+| FF scenario coordination | Two mock seats compared identical and different scenario digests, the five-second cue and matching and different failure states. Synthetic blank files, CRCRLF, stale records and duplicate flags covered. Native EFB activation and trigger timing are unverified. |
+| FF switches | Mock B77W XP12 and B772 XP11/12 pairs each exercised mouse-to-detent movement, reversal, nonresponse, one-way observation and blocked CDU3 service key mismatches. |
+| FF breakers | 122 possible positions. Mock directional command, delayed position feedback, read-only and unresponsive handles, opt-in and no automatic reset tested. Actual actuator availability unknown. |
+| XP training | Simulated two simultaneous failures, timed Captain fault, pre-existing FO events, pause, disconnect cleanup, GPU, chocks, parked interlock and xPilot shutdown tested. |
+| macOS compatibility check | All 50 XPLM imports present on local XP11 and XP12 Intel frameworks and XP12 Apple Silicon framework. |
 | Two real FF aircraft, XP11 and XP12 flight behavior | Pending |
 | Physical Windows PC, remote VPN, real VATSIM connection | Pending |
 
@@ -48,5 +54,12 @@ Keep both xPilot clients disconnected until the offline checks are successful.
 6. **Fly offline** with matching scenery, weather, start state, weight and FMC. Test taxi, autopilot, hand flight, approach and landing. Compare actual position, roll, pitch, engine state and flight modes after each phase. Stop at any disagreement. Repeat with each pilot flying, each airframe, and B772 on XP11 before trying mixed simulator versions.
 7. **Repeat across regions** with an encrypted private route. Record observed frame rate, RTT, variation, motion lag, dropped sessions and visible desynchronization. Do the disconnect test parked. Do not deliberately degrade a public network or an online flight.
 8. **Verify xPilot** independently before any online use. The Captain is the visible pilot. The FO connects in shared cockpit Observer mode with a suffixed callsign. Each pilot must use their own account. Check both clients directly and coordinate a single person for ATC. Verify no duplicate target. If roles or motion diverge, disconnect from VATSIM first.
+
+## FF native failure acceptance
+
+1. Keep generic XP training disabled and xPilot offline. Save identical FF scenarios on the EFBs. Compare the files and verbally check the selected event, trigger, component and side. Repeat with a deliberately different definition.
+2. Confirm the cue appears on both screens. Press ACTIVATE separately. Compare EICAS, FAILED ONLY and actual equipment when each passes the trigger. Save new CLCHECK snapshots, compare and restore each aircraft manually.
+3. Check available breaker positions before enabling pulls. On two parked offline simulators, test one nonessential supported breaker, compare its position and equipment, and reset it manually on each side.
+4. Test generic XP failures separately and check for lingering changes after disconnect.
 
 When reporting a problem, share the minimum reproduction steps. Remove activation information, pairing codes, network addresses and personal paths from evidence.

@@ -9,10 +9,19 @@ inline constexpr const char *dialPaths[]{"heading_dial_deg_mag_pilot", "altitude
 inline constexpr const char *lampNames[]{"LNAV",   "VNAV", "FLCH", "LOC",     "APP", "AltHOLD",
                                          "CaptAP", "FoAP", "AT",   "HdgHOLD", "VS"};
 inline constexpr const char *modePaths[]{
-    "servos_on",  "flight_director_mode", "autothrottle_on",   "heading_mode",    "altitude_mode",
-    "nav_status", "vnav_status",          "glideslope_status", "approach_status", "airspeed_is_mach"};
-inline constexpr const char *modeNames[]{"AP SERVOS", "FD",        "A/T",        "LATERAL",  "VERTICAL",
-                                         "NAV",       "VNAV PATH", "GLIDESLOPE", "APPROACH", "IAS/MACH"};
+    "servos_on",           "flight_director_mode", "autothrottle_on",   "heading_mode",
+    "altitude_mode",       "nav_status",           "vnav_status",       "glideslope_status",
+    "approach_status",     "airspeed_is_mach",     "roll_status",       "heading_status",
+    "heading_hold_status", "track_status",         "runway_status",     "runway_track_status",
+    "gpss_status",         "rollout_status",       "flare_status",      "backcourse_status",
+    "TOGA_lateral_status", "pitch_status",         "vvi_status",        "fpa_status",
+    "speed_status",        "altitude_hold_status", "vnav_speed_status", "TOGA_status"};
+inline constexpr const char *modeNames[]{
+    "AP SERVOS",  "FD",       "A/T",      "LATERAL", "VERTICAL", "NAV",         "VNAV PATH",
+    "GLIDESLOPE", "APPROACH", "IAS/MACH", "ROLL",    "HDG SEL",  "HDG HOLD",    "TRK",
+    "RWY",        "RWY TRK",  "GPSS",     "ROLLOUT", "FLARE",    "BACK COURSE", "TOGA LAT",
+    "PITCH",      "V/S",      "FPA",      "SPD",     "ALT HOLD", "VNAV SPD",    "TOGA"};
+static_assert(std::size(modePaths) == std::size(modeNames));
 inline constexpr const char *windowNames[]{"ok", "isSpdOpen", "isVsOpen"};
 constexpr unsigned unknown = 255;
 constexpr unsigned rotaryStart = 16;
@@ -49,7 +58,7 @@ struct Turn {
 // Report only independently observed indications. Unknown is distinct from off.
 struct Deck {
     std::array<uint8_t, 11> lamps;
-    std::array<uint8_t, 10> modes;
+    std::array<uint8_t, std::size(modePaths)> modes;
     std::array<uint8_t, 3> windows;
     uint8_t dials = 0, rotaries = 0;
     std::array<Turn, 4> moves{};
@@ -154,12 +163,16 @@ struct Rotary {
         if (changed)
             changedUntil = t + .12;
         if ((changed || rotated) && inputUntil > t && changedUntil > t) {
-            latest = ((latest >> 1) + 1) * 2 + unsigned(host);
-            outgoing = {latest, v, mach};
-            publishedUntil = t + .42;
-            changedUntil = 0;
-            problem.clear();
+            sendTarget(host, v, mach, t);
         }
+    }
+    void sendTarget(bool host, float v, bool mach, double t) {
+        latest = ((latest >> 1) + 1) * 2 + unsigned(host);
+        outgoing = {latest, v, mach};
+        publishedUntil = t + .42;
+        changedUntil = 0;
+        pending = waiting = false;
+        problem.clear();
     }
     Turn publish(double t) const {
         return t < publishedUntil && outgoing.stamp == latest ? outgoing : Turn{};

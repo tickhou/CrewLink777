@@ -25,7 +25,7 @@ The repository excludes SDK files and build caches. Package output is under `dis
 
 The repository includes the unmodified C source, header and licence of [Monocypher 4.0.3](https://monocypher.org/download/). The upstream release archive was checked against its published SHA-512 digest. The installer carries its notice in `docs/Monocypher-LICENCE.md`.
 
-Protocol 6 uses a fresh 128-bit private invitation, two random challenges, directional HMAC-SHA256 key derivation and separate join and acceptance proofs. The ordered data stream uses [Monocypher authenticated encryption](https://monocypher.org/manual/aead) with independent contexts in each direction and checked sequence numbers. Pairing and frame lengths remain visible. No forward secrecy is claimed. Do not reuse or publish invitations. A paired pilot has authority over shared cockpit inputs. Never invite a stranger.
+Protocol 7 uses a fresh 128-bit private invitation, two random challenges, directional HMAC-SHA256 key derivation and separate join and acceptance proofs. The ordered data stream uses [Monocypher authenticated encryption](https://monocypher.org/manual/aead) with independent contexts in each direction and checked sequence numbers. Pairing and frame lengths remain visible. No forward secrecy is claimed. Do not reuse or publish invitations. A paired pilot has authority over shared cockpit inputs. Never invite a stranger.
 
 ## Implementation notes
 
@@ -39,3 +39,10 @@ Protocol 6 uses a fresh 128-bit private invitation, two random challenges, direc
 - The monitoring seat writes FF yoke animation floats after the flight model only if writable. The MCP compares available lamps, windows and X-Plane modes. It never treats a raw autopilot flag as a target. See [X-Plane autopilot datarefs](https://developer.x-plane.com/article/accessing-the-x-plane-autopilot-from-datarefs/).
 
 - The route adapter recognizes [X-Plane 1100 flight plans](https://developer.x-plane.com/article/flightplan-files-v11-fms-file-format/). It revalidates the route on receive, keeps it in memory until local acceptance and uses BLAKE2b to compare the normalized contents. The ten-character name is a display identifier. File reuse requires matching content. No automatic execution, directory creation or file replacement is allowed.
+
+## Protocol 7 interface checks
+
+- The ordered schema includes the breaker identifiers, ground states, fault lights, XP failure keys and autopilot mode identifiers. Capability 2 indicates a button animation source without a local command. An observation-only endpoint never actuates it.
+- The FF comparison accepts a named CLCHECK slot for the loaded model and simulator version. It compares at most 2,048 ordered state codes. Only saved scenario collections contribute to the scenario digest. Record types 5 and 6 carry comparison data. Type 7 is a time cue. It cannot trigger a failure.
+- The 832 XP failure candidates are a union of public scalar writable failure_enum identifiers. Regenerate with tools/failure-list.py and the XP11 and XP12 Resources/plugins/DataRefs.txt files when changing the protocol. Only fault states 0 and 6 are written in offline training. The Captain's scheduled event becomes a fault only when it fires. The FO skips locally scheduled switches. Each poll is approximately 250 ms apart. More than eight changes in one incoming batch stops generic FO failure training.
+- FF breaker channels probe physical position and optional discrete controls. Only a discovered directional set command or writable status with matching resting state is eligible. No breaker animation is written. Position feedback alone cannot establish system failure.

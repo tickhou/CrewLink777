@@ -1,12 +1,13 @@
 #pragma once
 #include "profiles.hpp"
+#include "ff_failures.hpp"
 #include "radio.hpp"
 #include "route.hpp"
 
 namespace crew {
 struct Event {
     unsigned id, phase;
-    uint8_t prompt = 0;
+    uint32_t prompt = 0;
 };
 struct Change {
     unsigned id, stamp;
@@ -44,6 +45,26 @@ struct Session {
     InputLimit limit;
     Link wire;
     Transfer route;
+    FFReview snapshot, scenario;
+    double activateAt = -100;
+    bool countdownPending = false;
+    bool scenarioMatches(double t) const {
+        return live(t) && practice() && profile.ff() && scenario.fresh(t) &&
+               scenario.local.id == scenario.peer.id;
+    }
+    void countdown(double t) {
+        check(host && scenarioMatches(t) && activateAt + 8 < t,
+              "Compare saved FF scenarios on both seats first");
+        activateAt = t + 5;
+        countdownPending = true;
+    }
+    string drillCue(double t) const {
+        if (!scenarioMatches(t) || activateAt + 2 < t)
+            return {};
+        if (t >= activateAt)
+            return "FF EFB / ACTIVATE now";
+        return "FF EFB / ACTIVATE in " + std::to_string(int(std::ceil(activateAt - t)));
+    }
     Identity me, peer;
     bool host = false, helloSent = false, helloSeen = false, active = false;
     Timing clock;
@@ -68,14 +89,15 @@ struct Session {
         buttons = std::move(nextButtons);
     }
     std::vector<Register> regs;
-    Bytes availability, common;
+    Bytes availability, common, partial;
+    bool partialButton(unsigned id) const { return id < partial.size() && partial[id]; }
     std::deque<Note> history;
     std::vector<Event> events;
     std::vector<Change> edits;
     bool requestFO = false, requestReturn = false;
     std::function<void(unsigned, float)> set;
     std::function<void(unsigned, unsigned)> press;
-    std::function<bool(unsigned, uint8_t)> allowPrompt;
+    std::function<bool(unsigned, uint32_t)> allowPrompt;
     std::function<void()> release;
     uint32_t acknowledged = 0;
     // Never follow frames from the monitoring seat before it acknowledges the grant.
@@ -97,6 +119,10 @@ struct Session {
             release();
         wire.stop();
         route = {};
+        snapshot = {};
+        scenario = {};
+        activateAt = -100;
+        countdownPending = false;
         active = helloSent = helloSeen = requestFO = requestReturn = false;
         clock = {};
         limit = {};
@@ -109,6 +135,7 @@ struct Session {
         events.clear();
         edits.clear();
         common.clear();
+        partial.clear();
         regs.clear();
         lastSent = readyTime = -1;
     }
@@ -151,8 +178,8 @@ struct Session {
             requestFO = true;
         }
     }
-    void command(unsigned i, unsigned phase, double t, uint8_t prompt = 0) {
-        if (!live(t) || !allowed(key(i)) || phase > 2)
+    void command(unsigned i, unsigned phase, double t, uint32_t prompt = 0) {
+        if (!live(t) || (!allowed(key(i)) && !partialButton(i)) || phase > 2)
             return;
         if (buttons.at(i).groundHold && phase != 2 &&
             (phase != 1 || !flying() || handingOver() || !motion.ground || !other.ground))
@@ -223,7 +250,7 @@ struct Session {
         for (auto e : events) {
             w.u16(uint16_t(e.id));
             w.u8(uint8_t(e.phase));
-            w.u8(e.prompt);
+            w.u32(e.prompt);
         }
         wire.sendPacket(w.b);
         events.clear();
@@ -231,6 +258,23 @@ struct Session {
         requestFO = requestReturn = false;
         lastSent = t;
         if (active) {
+            if (profile.ff() && practice() && live(t)) {
+                auto sendReview = [&](FFReview &review, FFCheck::Kind kind) {
+                    if (review.pending && t - review.sent < 1)
+                        wire.sendPacket(review.local.encode(kind));
+                    review.pending = false;
+                };
+                sendReview(snapshot, FFCheck::Snapshot);
+                sendReview(scenario, FFCheck::Scenario);
+                if (countdownPending && host && scenarioMatches(t) && activateAt > t + 4.5) {
+                    Writer cue;
+                    cue.u8(7);
+                    cue.b += scenario.local.id;
+                    cue.f(float(activateAt - t));
+                    wire.sendPacket(cue.b);
+                }
+                countdownPending = false;
+            }
             auto extra = route.next(host);
             if (!extra.empty())
                 wire.sendPacket(extra);
@@ -245,9 +289,18 @@ struct Session {
             check(r.u16() == availability.size(), "Different plugin builds");
             common = r.bytes(availability.size());
             r.end();
-            check(common.find_first_not_of(Bytes("\0\1", 2)) == string::npos, "Invalid control mask");
-            for (size_t i = 0; i < common.size(); i++)
-                common[i] = (common[i] == 1 && availability[i] == 1);
+            // 1 is executable. 2 can observe the local push animation only.
+            // Do not count asymmetric bindings as fully shared controls.
+            partial.assign(buttons.size(), 0);
+            for (size_t i = 0; i < common.size(); ++i) {
+                auto remote = uint8_t(common[i]), local = uint8_t(availability[i]);
+                bool button =
+                    profile.ff() && i >= specs.size() && !buttons.at(i - specs.size()).button.empty();
+                check(remote <= 1 || (button && remote == 2), "Invalid control mask");
+                if (button && remote && local && (remote == 2 || local == 2))
+                    partial[i - specs.size()] = 1;
+                common[i] = (remote == 1 && local == 1);
+            }
             if (profile.ff()) {
                 // Prefer the actual FF lever when both builds export it.
                 if (common[6])
@@ -255,8 +308,36 @@ struct Session {
                 if (common[7])
                     common[9] = 0;
                 preferFFControls(specs, buttons, common);
+                // Two aliases may watch a single physical push. Prefer the
+                // common command, then a unique observed source per animation.
+                std::unordered_map<string, unsigned> seen;
+                for (unsigned i = 0; i < buttons.size(); ++i)
+                    if (allowed(key(i)) && !buttons[i].button.empty())
+                        seen.emplace(buttons[i].button, i);
+                for (unsigned i = unsigned(buttons.size()); i > 0; --i)
+                    if (partial[i - 1] && !seen.emplace(buttons[i - 1].button, i - 1).second)
+                        partial[i - 1] = 0;
             }
             helloSeen = true;
+            return;
+        }
+        if (active && profile.ff() && (kind == FFCheck::Snapshot || kind == FFCheck::Scenario)) {
+            auto type = FFCheck::Kind(kind);
+            auto &review = type == FFCheck::Snapshot ? snapshot : scenario;
+            if (!practice() || !live(t)) {
+                FFCheck::read(r, type);
+                return;
+            }
+            review.accept(r, type, t);
+            note("FF / " + review.result(type, t), t);
+            return;
+        }
+        if (active && profile.ff() && !host && kind == 7) {
+            auto match = r.bytes(32);
+            auto delay = r.f(4.4f, 5.1f);
+            r.end();
+            if (scenarioMatches(t) && match == scenario.local.id && activateAt + 8 < t)
+                activateAt = t + delay - std::min(.5, clock.rtt * .5 + clock.lag);
             return;
         }
         if (active && (kind == 3 || kind == 4)) {
@@ -289,9 +370,11 @@ struct Session {
         std::vector<Event> inputs;
         for (unsigned j = 0; j < n; j++) {
             auto id = r.u16(), phase = r.u8();
-            check(id < buttons.size() && allowed(key(id)) && phase <= 2);
-            auto prompt = uint8_t(r.u8());
-            check(prompt <= 5 && (!prompt || (profile.ff() && phase != 2 && cduSlot(buttons[id].label) >= 0)),
+            check(id < buttons.size() && (allowed(key(id)) || partialButton(id)) && phase <= 2);
+            auto prompt = r.u32();
+            int slot = cduSlot(buttons[id].label);
+            check(!prompt || (profile.ff() && phase != 2 && slot >= 0 &&
+                              (prompt <= 5 || (slot >= 24 && (prompt & 0x80000000u)))),
                   "Invalid uplink key");
             inputs.push_back({id, phase, prompt});
         }
@@ -367,8 +450,9 @@ struct Session {
             bool first = !reg.revision;
             if (reg.receive(e.stamp, e.value, t)) {
                 set(e.id, e.value);
-                if (!first)
+                if (!first) {
                     note(who + valueLabel(specs[e.id], e.value), t);
+                }
             }
         }
         for (auto e : inputs) {
@@ -376,7 +460,13 @@ struct Session {
                 (e.phase != 1 || flying() || !live(t) || epoch != pf.epoch || !motion.ground || !m.ground))
                 continue;
             if (profile.ff() && e.phase != 2 && allowPrompt && !allowPrompt(e.id, e.prompt)) {
-                note("CHECK CDU / REQUEST or LOAD differs", t);
+                note("CHECK CDU / different key labels", t);
+                continue;
+            }
+            if (partialButton(e.id) && availability[key(e.id)] == 2) {
+                if (e.phase != 2) {
+                    note(who + buttons[e.id].label + " / NO COMMAND", t);
+                }
                 continue;
             }
             press(e.id, e.phase);
@@ -409,6 +499,15 @@ struct Session {
                 hello();
             if (helloSeen) {
                 check((host ? otherPilot : pilot).mode != 1, "FO must disconnect xPilot Pilot mode");
+                if (!live(t) || !practice()) {
+                    activateAt = -100;
+                    countdownPending = false;
+                    snapshot.pending = scenario.pending = false;
+                    if (!practice()) {
+                        snapshot = {};
+                        scenario = {};
+                    }
+                }
                 sample();
                 if (t - lastSent >= 1. / 30. - .0001)
                     frame(t);

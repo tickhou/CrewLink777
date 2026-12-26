@@ -1,6 +1,6 @@
 # CrewLink 777
 
-Two-seat shared cockpit for FlightFactor 777 v2 and selected X-Plane aircraft. **0.4.0-alpha.1 • offline test build**. The two simulators share selected controls over a private IPv4 connection. Each pilot keeps an independent camera and local audio. There is no separate server application.
+Two-seat shared cockpit for FlightFactor 777 v2 and selected X-Plane aircraft. **0.5.0-alpha.1 • offline test build**. The two simulators share selected controls over a private IPv4 connection. Each pilot keeps an independent camera and local audio. There is no separate server application.
 
 [机型与按键检查](docs/aircraft.md) · [数据和隐私](docs/privacy.md) · [繁體中文安裝與操作](docs/zh-Hant.md) · [Test plan and limits](docs/verification.md) · [Build instructions](docs/build.md)
 
@@ -26,13 +26,13 @@ On these extra aircraft, use the native cockpit view. Shared commands vary by pa
 
 1. Quit X-Plane. Extract the release ZIP. Copy the **CrewLink777** folder to **Resources/plugins/** on each computer. The paths should end in `CrewLink777/mac_x64/CrewLink777.xpl` and `CrewLink777/win_x64/CrewLink777.xpl`. Remove the folder to uninstall. The Mac bundle is ad-hoc signed and has no notarization. Use a trusted local build if macOS blocks the download.
 2. Join the same trusted LAN or private VPN. Load matching aircraft at the same stand, stationary with parking brakes set. Match fuel, payload, equipment, system state, navdata, weather and route. Wait for aircraft initialization. Pair offline at normal speed.
-3. Captain selects **Plugins → CrewLink 777 → Host & copy invite** on the correct private IP, then sends the entire invitation privately. This replaces the clipboard contents. The FO copies it and selects **Join from clipboard / FO**. Use matching 0.4.0-alpha.1 builds. Invitations expire after five minutes. After a failed attempt create a new one.
+3. Captain selects **Plugins → CrewLink 777 → Host & copy invite** on the correct private IP, then sends the entire invitation privately. This replaces the clipboard contents. The FO copies it and selects **Join from clipboard / FO**. Use matching 0.5.0-alpha.1 builds. Invitations expire after five minutes. After a failed attempt create a new one.
 4. On FF, use **Move to my seat** in a 3D view. Manipulate the aircraft directly. The activity strip and crew panel are optional. The panel also has a manual pairing route with the IP and 32 hexadecimal characters.
 5. The Captain initially flies. The FO requests control. Match physical controls and verbally confirm before the Captain grants it within 12 seconds. The flying seat supplies motion, throttle, pitch trim, pedal brakes and yoke data. The Captain can always reclaim control. **Disconnect** ends the session.
 
 ## FF cockpit coverage
 
-The FF profile probes 168 value candidates and 549 command candidates, including fallbacks. These counts include multiple paths for a single control. Only common controls are enabled. Open **Check shared controls** to compare paired controls and locally observed button motion. The activity strip starts enabled and can be toggled from the menu. Select **Write interface report to Log.txt** after pairing to inspect runtime availability. Look for `[common]`, `COMMAND + ANIMATION`, `VISUAL R/W` and missing interfaces. A detected interface does not guarantee FF accepts it. Do not publish an entire log.
+The FF profile probes 168 value candidates and 549 command candidates, including fallbacks. These counts include multiple paths for a single control. Two-way counts include only common controls. An animation-only sender can drive a peer with the matching command. A receiver without that command displays NO COMMAND. Open **Check shared controls** to compare paired controls and locally observed button motion. The activity strip starts enabled and can be toggled from the menu. Select **Write interface report to Log.txt** after pairing to inspect runtime availability. Look for `[common]`, `COMMAND + ANIMATION`, `VISUAL R/W` and missing interfaces. A detected interface does not guarantee FF accepts it. Do not publish an entire log.
 
 - The plugin captures supported hardware commands and selected 3D animations. Coverage includes the MCP, both EFIS panels, MFD pages, radar, overhead electrical, fuel, air, hydraulic and lighting controls, trim, handles, radios and CDU keys. Each user keeps their own camera, audio and microphone. There is no video or pointer stream.
 - FF animated button pulses last at least 95 ms under normal operation. When a sampled up button receives a press, a local 450 ms window checks for movement. A missing indication never triggers a retry. An indication alone cannot confirm a mode change. The SDK can report a [writable dataref](https://developer.x-plane.com/sdk/XPLMDataAccess/) even when a simulator or aircraft overrides it.
@@ -41,6 +41,18 @@ The FF profile probes 168 value candidates and 549 command candidates, including
 - Heading, altitude, speed and vertical speed use observed knob movement, selector targets, bounded detents and feedback. The plugin prefers valid numeric FF indications and falls back to simulator selectors. See the [community MCP interface references](https://hubhop.mobiflight.com/aircraft/xplane/flight-factor/b777v2/). Persistent mode, lamp or window differences trigger **MCP DISAGREE**. The plugin never engages modes from a lamp mismatch. Compare the FMA on both machines.
 - Corresponding CDU power, top line and last line are checked if exposed. A recognized 14×24 LEGS page can also warn of different visible left-column fixes. This checks only the displayed portion. Some overhead lamps and engine N1 are monitored. Each simulator calculates its own FMC, autopilot and systems. Load the same route, weather and initial conditions. EFB pages, ground operations, failures and internal FF states are outside full replication.
 - Motion and input sharing suspend at about 350 ms of stale data or 650 ms smoothed round trip. A 1.4 second timeout, stale queued controls, excessive input rate or large position error ends sharing. Be ready to fly locally. Re-pair parked.
+
+## FF failures and switch feedback
+
+Use matching protocol 7 builds. **Check shared controls** includes selector animation readback. Some bounded switches can follow one step at a time, with feedback required before another step. **Match MCP targets / CAPT** sends differing, usable heading, altitude, speed and vertical speed targets. The monitor checks up to 28 X-Plane autopilot indications in addition to the FF window and lamp probes. The activity strip can show remote roll and pitch inputs independently of an FF yoke mesh. No hand or cursor is drawn.
+
+**FF failure scenarios and saved states** is an offline coordination tool. Create the same condition and failure in both FF EFBs, save and choose **Compare saved files** on each computer. The comparison covers saved scenario collections and cannot identify the selected event. Verify it verbally. The Captain can give a five-second cue. Each pilot must press **ACTIVATE** in FF. The two FF systems evaluate their own triggers. Spontaneous internal failures are not automatically replicated.
+
+After the exercise compare EICAS and **FAILED ONLY**. Each pilot may save a fresh FF situation named **CLCHECK** and click **Compare CLCHECK** within five minutes. Reserve this name for the test. It compares the recorded failure states by ordered label fingerprint and displays differences for 90 seconds. CrewLink never loads, edits or transfers the full snapshot.
+
+**FF circuit breakers** compares up to 122 physical positions. Optional pull following requires both pilots to opt in while parked with parking brakes set and xPilot offline. It can disable equipment. Only new single Captain pulls are eligible, one per second, with no automatic reset or retry. A runtime command or writable state candidate still needs live verification. Never assume that the associated FF system failed simply because a breaker moved.
+
+**Compare systems and offline training** distinguishes ground signals, FF fault lights and common XP failures. **XP failures** and **GPU + chocks** are separate opt-ins, initially off. Enable only while both aircraft are parked and xPilot is offline. New Captain-side XP failures can affect flight. The plugin attempts to restore only failures it introduced, on disarm or disconnect. Ground commands are parked-only. The FF central CDU checks the selected label on recognized service pages. Check the actual equipment on both aircraft.
 
 ## Native SimBrief REQUEST and LOAD
 
@@ -70,7 +82,7 @@ One-time invitations contain a 128-bit random secret. Pairing uses fresh challen
 
 ## Privacy
 
-The plugin exchanges simulation, control, radio role and PTT data directly with the paired peer. It sends CDU keypresses including letters and numbers. Keep private information off shared controls. Only a deliberate route share sends a validated .fms plan. There is no developer analytics or microphone capture in this build. Disconnect clears recent crew activity. Manual reports remain in local Log.txt. Invites can remain in clipboard history. Other online services have independent privacy rules.
+The plugin exchanges simulation, control, radio role and PTT data directly with the paired peer. This includes available ground and breaker indications. Explicit FF checks send a scenario digest or an ordered list fingerprint with saved failure state bytes. Scheduled times, file paths and full situations stay local. It sends CDU keypresses including letters and numbers. Keep private information off shared controls. Only a deliberate route share sends a validated .fms plan. There is no developer analytics or microphone capture in this build. Disconnect clears recent crew activity. Manual reports remain in local Log.txt. Invites can remain in clipboard history. Other online services have independent privacy rules.
 
 ## VATSIM via xPilot
 

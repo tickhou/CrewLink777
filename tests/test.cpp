@@ -99,7 +99,7 @@ void profilesTest() {
     rejects([&] { id("ZZZZ", 12).validate(); });
     rejects([&] { Identity{"C172", "C172G-ZZZZZZZZZZZZZZZZ", 12}.validate(); });
     rejects([&] { Identity{"B738", "020613", 12}.validate(); });
-    rejects([&] { parseInvite("CL777-5 100.64.1.5 " + newCode()); });
+    rejects([&] { parseInvite("CL777-6 100.64.1.5 " + newCode()); });
     auto dir = fs::temp_directory_path() / ("crewlink-model-" + newCode());
     auto folder = dir / "Aircraft" / "Laminar Research" / "Boeing 737-800";
     fs::create_directories(folder);
@@ -170,6 +170,49 @@ void profilesTest() {
 }
 
 void unit() {
+    for (auto text :
+         {"", "[failList/2]\ninfo>str=FAKE\nstate>num=1", "[failList/1]\ninfo>str=x\nstate>num=1.5",
+          "[failList/1]\ninfo>str=x\nstate>num=2\nstate>num=0", "[failList/1]\ninfo>str=X\nstate>num=9999",
+          "[failList/1]\ninfo>str=FAKE"})
+        rejects([&] { FFCheck::parseSnapshot(text); });
+    auto sample = FFCheck::parseSnapshot(
+        "; 2000\r\n[failList/1]\r\ninfo>str=Sample flag\r\nstate>num=6.0000\r\ntime>num=61.1\r\n");
+    auto saved = sample.encode(FFCheck::Snapshot);
+    expect(saved.find("Sample") == string::npos && saved.find("61.1") == string::npos && saved.size() == 36,
+           "Only FF failure list fingerprint and state bytes on the wire");
+    for (auto mode : {FFCheck::Snapshot, FFCheck::Scenario}) {
+        auto shortRecord = saved.substr(1, saved.size() - 2);
+        rejects([&] {
+            Reader r{shortRecord};
+            FFCheck::read(r, mode);
+        });
+    }
+    FFReview review;
+    auto remote = saved.substr(1);
+    Reader incoming{remote};
+    review.share(sample, 10);
+    review.accept(incoming, FFCheck::Snapshot, 10);
+    expect(review.fresh(11) && !review.fresh(101), "FF comparison freshness");
+    auto album = std::filesystem::absolute(".build") / ("ff-test-" + newCode());
+    auto collection = album / "data" / "scenarios";
+    auto slot = album / "data" / "states" / "xp12" / "777-300ER" / "CLCHECK";
+    std::filesystem::create_directories(slot);
+    std::filesystem::create_directories(collection);
+    std::ofstream(slot / "failures.state.ini") << "[failList/1]\ninfo>str=Sample flag\nstate>num=6";
+    auto stored = FFCheck::snapshot(album, {"B77W", "020613", 12});
+    expect(stored.id == sample.id && stored.states == sample.states, "Fresh FF named slot");
+    std::filesystem::last_write_time(slot / "failures.state.ini",
+                                     std::filesystem::file_time_type::clock::now() - std::chrono::minutes(7));
+    rejects([&] { FFCheck::snapshot(album, {"B77W", "020613", 12}); });
+    std::ofstream(collection / "savedScenarios.txt", std::ios::binary) << "\r\r\n \t\r\n";
+    std::ofstream(collection / "createdFailureScenarios.txt") << "; time\n\n";
+    rejects([&] { FFCheck::scenarios(album); });
+    std::ofstream(collection / "createdFailureScenarios.txt") << "; time\nTest event\n";
+    auto stamp = FFCheck::scenarios(album);
+    std::ofstream(collection / "createdFailureScenarios.txt") << "; other time\nTest event\n";
+    expect(FFCheck::scenarios(album).id == stamp.id, "Scenario comparison ignores local timestamps");
+    std::filesystem::remove_all(album);
+    std::cout << "FF named snapshots, stale and incomplete records, scenario fingerprints passed\n";
     profilesTest();
     routeTests();
     for (auto ip :
@@ -186,11 +229,11 @@ void unit() {
     auto code = newCode();
     auto parsed = parseInvite(invitation("100.64.1.2", code) + "\n");
     expect(parsed.first == "100.64.1.2" && parsed.second == code, "clipboard invite");
-    rejects([&] { parseInvite("CL777-6 1.2.3.4 " + code); });
-    rejects([&] { parseInvite("CL777-6 100.64.1.5 " + code + " unexpected"); });
+    rejects([&] { parseInvite("CL777-7 1.2.3.4 " + code); });
+    rejects([&] { parseInvite("CL777-7 100.64.1.5 " + code + " unexpected"); });
     rejects([&] { parseInvite("CL777-2 10.0.0.2 " + code); });
-    rejects([&] { parseInvite("CL777-6 10.0.0.2 1234567890123456"); });
-    rejects([&] { parseInvite("CL777-6 10.0.0.2 " + string(32, 'G')); });
+    rejects([&] { parseInvite("CL777-7 10.0.0.2 1234567890123456"); });
+    rejects([&] { parseInvite("CL777-7 10.0.0.2 " + string(32, 'G')); });
     RecordStream tx, rx, wrong;
     tx.init(code, "test/forward");
     rx.init(code, "test/forward");
@@ -242,6 +285,14 @@ void unit() {
     a.systems.lamps = 2;
     a.systems.n1 = {66, 67};
 
+    a.extra.parked = true;
+    a.extra.consent = 3;
+    a.extra.ramp.mark(0, true);
+    a.extra.ramp.mark(1, false);
+    a.extra.cautions.mark(4, true);
+    a.extra.failures.mark(0, true);
+    a.extra.failures.mark(31, false);
+    a.extra.failures.mark(Failures::count - 1, true);
     a.lat = 22.32;
     a.lon = 179.99999;
     a.alt = 18;
@@ -275,6 +326,37 @@ void unit() {
         Reader reader{w.b};
         Load::read(reader);
     });
+    expect(p.extra.parked && p.extra.consent == 3 && p.extra.ramp.has(1) && !p.extra.ramp.on(1) &&
+               p.extra.cautions.on(4) && p.extra.failures.has(31) &&
+               p.extra.failures.on(Failures::count - 1) && p.extra.diff(a.extra).empty(),
+           "Ramp and failure state round trip");
+    p.extra.failures.mark(31, true);
+    expect(p.extra.diff(a.extra).find("FAIL /") == 0, "Failure mismatch");
+    p.extra.cautions.mark(4, false);
+    expect(p.extra.diff(a.extra) == cautionNames[4], "FF warning mismatch");
+    p.extra.cautions.mark(4, true);
+    p.extra.consent = 0;
+    Writer minimal;
+    p.extra.write(minimal);
+    expect(minimal.b.size() == 65, "No failure switch transfer when disabled");
+    for (int kind : {0, 1, 2}) {
+        auto bad = minimal.b;
+        if (!kind)
+            bad[0] = 16;
+        if (kind == 1)
+            bad[5] = 8;
+        if (kind == 2)
+            bad[4] = char(0x80);
+        rejects([&] {
+            Reader test{bad};
+            ExtraSystems x;
+            x.read(test);
+        });
+    }
+    // Account for every maximum-size fixed field, full change queue and
+    // 64 simultaneous CDU guards including the framing sequence number.
+    expect(out.b.size() + 2 * 5 + 8 + 32 + 16 + 13 + 14 + 256 * 10 + 64 * 7 <= 4080,
+           "Maximum frame fits record");
     expect(p.q == a.q && p.lat == a.lat, "motion round trip");
     for (size_t i = 0; i < out.b.size(); i++) {
         auto cut = out.b.substr(0, i);

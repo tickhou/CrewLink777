@@ -1,5 +1,6 @@
 #pragma once
 #include "mcp.hpp"
+#include "shared_systems.hpp"
 #include "ff_controls.hpp"
 #include "identity.hpp"
 #include "load.hpp"
@@ -100,8 +101,8 @@ struct CduCheck {
     uint32_t title = 0, scratch = 0, fixes = 0;
     // Local snapshot only. Send the selected prompt with the physical key,
     // never the screen text. Slot order is L1..L6, R1..R6.
-    std::array<uint8_t, 12> uplink{};
-    void readPrompts(const char *screen, int h, int w) {
+    std::array<uint32_t, 12> uplink{};
+    void readPrompts(const char *screen, int h, int w, bool center = false) {
         uplink = {};
         fixes = 0;
         if (h != 14 || w < 20 || w > 64)
@@ -118,6 +119,21 @@ struct CduCheck {
             return value;
         };
         auto page = clean(screen, w);
+        // Match the title, adjacent row label, and selected side of a service
+        // line. Only this short tag crosses the wire, never the text itself.
+        if (center && w == 24) {
+            for (const char *tag : {"CABINT", "CABIN", "INTERPHONE", "COMM", "GROUND", "PURSER", "SERVIC",
+                                    "DOOR", "MAINT", "PUSHBACK", "REFUEL", "BOARDING", "DEICE"}) {
+                if (page.find(tag) == string::npos)
+                    continue;
+                for (int i = 0; i < 12; ++i) {
+                    auto line = screen + w * (2 + 2 * (i % 6)) + (i / 6) * (w / 2);
+                    auto choice = page + "|" + clean(line - w, w / 2) + "|" + clean(line, w / 2);
+                    uplink[i] = 0x80000000u | checksum(choice.data(), int(choice.size()));
+                }
+                return;
+            }
+        }
         bool active = page.rfind("ACT", 0) == 0 || page.rfind("MOD", 0) == 0;
         if (active)
             page.erase(0, 3);
@@ -241,6 +257,7 @@ struct Systems {
 struct Motion {
     Load load;
     Systems systems;
+    ExtraSystems extra;
     Columns columns;
     double lat = 0, lon = 0, alt = 0;
     std::array<float, 3> vel{}, rates{}, stick{};
@@ -270,6 +287,7 @@ struct Motion {
             w.f(x);
         load.write(w);
         systems.write(w);
+        extra.write(w);
         columns.write(w);
         deck.write(w);
         w.f(trim);
@@ -304,6 +322,7 @@ struct Motion {
             x = r.f(-100000, 100000);
         m.load = Load::read(r);
         m.systems = Systems::read(r);
+        m.extra.read(r);
         m.columns = Columns::read(r);
         m.deck = Deck::read(r);
         m.trim = r.f(-1, 1);
