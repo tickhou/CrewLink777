@@ -1,6 +1,6 @@
 # CrewLink 777
 
-Two-seat shared cockpit for FlightFactor 777 v2. **0.1.0-alpha.1 • offline test build**. The two simulators share selected controls over a private IPv4 connection. Each pilot keeps an independent camera and local audio. There is no separate server application.
+Two-seat shared cockpit for FlightFactor 777 v2. **0.2.0-alpha.1 • offline test build**. The two simulators share selected controls over a private IPv4 connection. Each pilot keeps an independent camera and local audio. There is no separate server application.
 
 [繁體中文安裝與操作](docs/zh-Hant.md) · [Test plan and limits](docs/verification.md) · [Build instructions](docs/build.md)
 
@@ -19,23 +19,31 @@ The package contains a macOS 11+ universal bundle (Intel and Apple Silicon) and 
 
 1. Quit X-Plane. Extract the release ZIP. Copy the **CrewLink777** folder to **Resources/plugins/** on each computer. The paths should end in `CrewLink777/mac_x64/CrewLink777.xpl` and `CrewLink777/win_x64/CrewLink777.xpl`. Remove the folder to uninstall. The Mac bundle is ad-hoc signed and has no notarization. Use a trusted local build if macOS blocks the download.
 2. Join the same trusted LAN or private VPN. Load matching aircraft at the same stand, stationary with parking brakes set. Match fuel, payload, equipment, system state, navdata, weather and route. Wait for FF initialization. Pair offline at normal speed.
-3. Open **Plugins → CrewLink 777 → Open crew panel**. Captain selects the local LAN or tunnel IPv4 in **Listen on** and clicks **Host a flight**. Share the address and one-time 16 digits privately.
-4. FO selects **First Officer**, enters the Captain's IPv4 and digits, then clicks **Join flight**. Tab changes fields. Codes expire in five minutes. Generate a new code after a failed connection.
-5. Use **Seat view** in the 3D cockpit to shift the eye point laterally. This leaves height and zoom alone. A camera plugin may supersede the view. **Hide panel** leaves a clickable activity strip. **Disconnect** ends sharing.
-6. The Captain initially flies. The FO clicks **Request control**. After matching physical controls and verbally confirming, the Captain clicks **Give FO control** within 12 seconds. The FO can return control and the Captain can take it back. The flying seat supplies motion, throttle, trim, pedal brakes and yoke data. Each copy of FF still runs its own systems.
+3. Captain selects **Plugins → CrewLink 777 → Host & copy invite** on the correct private IP, then sends the entire invitation privately. This replaces the clipboard contents. The FO copies it and selects **Join from clipboard / FO**. Use matching 0.2.0-alpha.1 builds. Invitations expire after five minutes. After a failed attempt create a new one.
+4. Use **Move to my seat** in a 3D view. Manipulate the aircraft directly. The activity strip and crew panel are optional. The panel also has a manual pairing route with the IP and 32 hexadecimal characters.
+5. The Captain initially flies. The FO requests control. Match physical controls and verbally confirm before the Captain grants it within 12 seconds. The flying seat supplies motion, throttle, pitch trim, pedal brakes and yoke data. The Captain can always reclaim control. **Disconnect** ends the session.
 
-## What to expect
+## Cockpit coverage
 
-- The plugin queries the available commands and writable datarefs on both machines. Common controls include COM1/2 active and standby, squawk, gear, flap and spoiler handles, parking brake and selected overhead switches. Some FF versions may ignore simulator writes. Compare indications before flight.
-- The MCP and CDU tabs trigger supported FF commands on both computers. The plugin also listens for matching hardware commands and selected 3D button animations. If a 3D click is missed, try the panel after checking the other seat. The activity feed shows received commands, control changes and remote dial indications. It does not stream the other pilot's screen, pointer, arms or voice.
-- Independent FMC memories, imported routes, EFB tasks, fuel, failures, engine state, weather, exact autopilot internals, pushback and every mouse manipulator are outside the replication model. Input replication can diverge. Confirm critical selections separately. Stop the session if the aircraft disagree.
-- The panel shows round-trip time including frame scheduling and a smoothed variation estimate. At roughly 350 ms of stale state or 650 ms of smoothed latency, motion following and new input sharing suspend. A timeout of 1.4 seconds, excessive backlog or a large position discrepancy ends the session. Both pilots must be ready to fly locally. Re-pair while parked. No persistent flight-model overrides are used.
+The profile probes 132 value candidates and 378 command candidates, including fallbacks. Only common controls are enabled. Select **Write interface report to Log.txt** after pairing to inspect runtime availability. Look for `[common]`, `COMMAND + ANIMATION`, `VISUAL R/W` and missing interfaces. A detected interface does not guarantee FF accepts it. Do not publish an entire log.
+
+- The plugin captures supported hardware commands and selected 3D animations. Coverage includes the MCP, both EFIS panels, MFD pages, radar, overhead electrical, fuel, air, hydraulic and lighting controls, trim, handles, radios and CDU keys. Each user keeps their own camera, audio and microphone. There is no video or pointer stream.
+- The flying pilot supplies stock control axes and six FF yoke samples. The other seat applies available writable visual channels after physics. Read-only or internally overwritten animations may stay local.
+- Heading, altitude, speed and vertical speed use observed knob movement, selector targets, bounded detents and feedback. Persistent mode, lamp or window differences trigger **MCP DISAGREE**. The plugin never engages modes from a lamp mismatch. Compare the FMA on both machines.
+- Corresponding CDU power, top line and last line are checked if exposed. Some overhead lamps and engine N1 are monitored. Each simulator calculates its own FMC, autopilot and systems. Load the same route, weather and initial conditions. EFB pages, ground operations, failures and internal FF states are outside full replication.
+- Motion and input sharing suspend at about 350 ms of stale data or 650 ms smoothed round trip. A 1.4 second timeout, stale queued controls, excessive input rate or large position error ends sharing. Be ready to fly locally. Re-pair parked.
+
+## Weight and balance
+
+The Captain owns the load sheet even while the FO flies. Use **Compare weight and fuel** to see both seats in kilograms. With both aircraft parked, stopped and braked, supported payload stations or aggregate payload and zero-fuel CG, plus tank fuel weights, flow from Captain to FO. Gross weight and empty mass are checked. Zero-fuel weight is computed from gross and fuel. The plugin never writes the aircraft definition, maximums or empty mass. Verify the load in FF itself. Passenger lists and ground animations stay local.
+
+In flight, payload and CG writes stop. When both aircraft are airborne with matching payload and CG, only small fuel drift corrections are allowed, up to 20 kg per tank and 30 kg total difference. Two failed readbacks suspend further loading until the discrepancy resolves or the pilots re-pair. A disconnect leaves applied changes in place.
 
 ## Different regions and VPN
 
 Select a private IPv4 reachable by the other pilot, for example a mesh VPN address in 100.64.0.0/10. TCP 49777 must be reachable from the FO to that selected host address. If necessary allow this port only from that peer on the private interface. Keep the public internet port closed. An ordinary commercial exit VPN may not provide peer connectivity. No route, firewall or VPN settings are changed by the plugin.
 
-Session messages use nonce-based pairing and HMAC-SHA256 authentication. Payloads including aircraft location and xPilot callsign are readable on the underlying network. Use an encrypted tunnel for remote sessions. No central relay, account password, FF key or VATSIM credential is needed by CrewLink.
+One-time invitations contain a 128-bit random secret. Pairing uses fresh challenges and HMAC-SHA256 proofs. Directional Monocypher XChaCha20-Poly1305 streams protect session records. Send invitations over a private authenticated channel and replace clipboard contents after use. Anyone with an invitation may impersonate a peer or read a captured session. There is no forward secrecy or independent security audit. Use a trusted encrypted tunnel for remote sessions. No central relay, account password, FF key or VATSIM credential is needed by CrewLink.
 
 ## VATSIM via xPilot
 
@@ -43,13 +51,15 @@ After validating the exact configuration offline, the Captain connects as the vi
 
 ## Bind the crew controls
 
-In X-Plane's joystick or keyboard settings, search **CrewLink 777**. Both pilots bind Radio PTT. The Captain also binds two different priority buttons.
+In X-Plane's joystick or keyboard settings, search **CrewLink 777**. Both pilots can bind Radio PTT, handoff and disconnect. The Captain also binds two different priority buttons.
 
 | Command | Effect |
 | --- | --- |
 | `crewlink777/radio_ptt` | Hold to request the shared radio, release to stop. The FO waits for a grant. An occupied radio requires a fresh press. |
 | `crewlink777/captain_priority_ptt` | Captain only. Hold to preempt an FO transmission. The Captain waits for the other plugin to acknowledge release. The FO must release and press again after an interruption. |
 | `crewlink777/captain_takeover` | Captain only. Press once to reclaim flight control immediately without FO approval. Does not key the mic. |
+| `crewlink777/handoff` | Request, grant or return flight control. |
+| `crewlink777/disconnect` | Both seats can immediately disconnect locally and release plugin-owned held inputs and PTT. |
 
 The ordinary and priority keys coordinate one shared transmission at a time, even with two COM radios. This is a CrewLink convention. No claim of automatic priority logic on a real 777 is intended. Wait for the local PTT indication before speaking, especially over a VPN. A 45-second guard releases a stuck key. The plugin releases its own PTT on link loss, pause, pilot status change or shutdown.
 

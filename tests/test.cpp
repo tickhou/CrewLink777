@@ -1,4 +1,5 @@
 #include "../src/session.hpp"
+#include "../src/invite.hpp"
 #include <iostream>
 #include <thread>
 #include <cassert>
@@ -30,8 +31,66 @@ void unit() {
     rejects([&] { b.compatible({"B77W", "020613", 12}); });
     rejects([&] { b.compatible({"B772", "020607", 11}); });
     rejects([] { Identity{"B77W", "020613", 11}.validate(); });
-    expect(newCode().size() == 16, "code size");
+    expect(newCode().size() == 32, "code size");
+    auto code = newCode();
+    auto parsed = parseInvite(invitation("100.64.1.2", code) + "\n");
+    expect(parsed.first == "100.64.1.2" && parsed.second == code, "clipboard invite");
+    rejects([&] { parseInvite("CL777-4 1.2.3.4 " + code); });
+    rejects([&] { parseInvite("CL777-4 100.64.1.5 " + code + " unexpected"); });
+    rejects([&] { parseInvite("CL777-2 10.0.0.2 " + code); });
+    rejects([&] { parseInvite("CL777-4 10.0.0.2 1234567890123456"); });
+    rejects([&] { parseInvite("CL777-4 10.0.0.2 " + string(32, 'G')); });
+    RecordStream tx, rx, wrong;
+    tx.init(code, "test/forward");
+    rx.init(code, "test/forward");
+    wrong.init(code, "test/return");
+    string plain = "test control record";
+    auto first = tx.seal(plain), second = tx.seal(plain);
+    expect(first != second && first.find(plain) == string::npos, "record encryption");
+    expect(rx.open(first) == plain && rx.open(second) == plain, "ordered encrypted records");
+    rejects([&] { rx.open(second); });
+    rejects([&] { wrong.open(first); });
+    rx.init(code, "test/forward");
+    rejects([&] { rx.open(second); });
+    for (unsigned i = 0; i < first.size(); i++) {
+        auto changed = first;
+        changed[i] ^= 1;
+        rx.init(code, "test/forward");
+        rejects([&] { rx.open(changed); });
+    }
+    rx.reset();
+    rejects([&] { rx.open(first); });
+    rejects([&] { tx.seal(string(4081, 'X')); });
+    InputLimit budget;
+    budget.consume(0, 132, 64);
+    budget.consume(0, 0, 64);
+    rejects([&] { budget.consume(0, 0, 1); });
+    budget = {};
+    for (int i = 0; i < 48; i++)
+        budget.consume(7, 0, 0);
+    rejects([&] { budget.consume(7, 0, 0); });
+    budget = {};
+    budget.consume(1, 256, 1);
+    rejects([&] { budget.consume(1, 256, 1); });
     Motion a;
+    a.load.valid = a.load.parked = a.load.stationMode = true;
+    a.load.empty = 150000;
+    a.load.payload = 40000;
+    a.load.cg = .23f;
+    a.load.mac = 24;
+    a.load.stations = {10000, 30000};
+    a.load.tanks = {20000, 27000, 20000};
+    expect(a.load.consistent(257000, 67000), "valid load sheet");
+    expect(!a.load.consistent(257000, 0), "wrong fuel sum");
+    expect(!a.load.consistent(287000, 67000), "wrong gross weight");
+    a.deck.moves[1] = {4, 35000, false};
+    a.deck.moves[2] = {6, .78f, true};
+    a.columns.mask = 63;
+    a.columns.value = {12, 15, 12, 10, 14, 10};
+    a.systems.available = 3;
+    a.systems.lamps = 2;
+    a.systems.n1 = {66, 67};
+
     a.lat = 22.32;
     a.lon = 179.99999;
     a.alt = 18;
@@ -49,6 +108,22 @@ void unit() {
     Reader r{out.b};
     auto p = Motion::read(r);
     r.end();
+    expect(p.columns.value == a.columns.value && p.deck.moves[1].target == 35000 && p.deck.moves[2].mach,
+           "3D controls roundtrip");
+    expect(p.systems.lamps == 2 && p.systems.n1[0] == 66, "systems roundtrip");
+    expect(p.load.parked && p.load.tanks == a.load.tanks && p.load.stations == a.load.stations &&
+               p.load.cg == a.load.cg,
+           "load transport");
+    rejects([] {
+        Writer w;
+        Load l;
+        l.valid = true;
+        l.empty = 155000;
+        l.tanks[2] = -5;
+        l.write(w);
+        Reader reader{w.b};
+        Load::read(reader);
+    });
     expect(p.q == a.q && p.lat == a.lat, "motion round trip");
     for (size_t i = 0; i < out.b.size(); i++) {
         auto cut = out.b.substr(0, i);
@@ -69,6 +144,23 @@ void unit() {
         Reader rr{w.b};
         Motion::read(rr);
     });
+    rejects([] {
+        Writer w;
+        Motion m;
+        m.columns.mask = 1;
+        m.columns.value[0] = 200;
+        m.write(w);
+        Reader r{w.b};
+        Motion::read(r);
+    });
+    rejects([] {
+        Writer w;
+        Motion m;
+        m.deck.moves[1] = {2, 95000, false};
+        m.write(w);
+        Reader r{w.b};
+        Motion::read(r);
+    });
     auto d = fields();
     expect(!d[4].valid(8788) && d[4].valid(3456) && !d[0].valid(1), "radio limits");
     Authority pf;
@@ -88,6 +180,79 @@ void unit() {
     clock.sample(1.2, 70.3, 1);
     expect(clock.fresh(1.25) && !clock.fresh(1.6), "stale input");
     rejects([&] { clock.sample(2.1, 70.31, 1.4); });
+    for (int i = 0; i < 5; i++) {
+        int axis = i == 4 ? 2 : i;
+        bool mach = i == 4;
+        float start[] = {359, 10000, 250, -1200, .76f};
+        float end[] = {2, 13500, 221, 200, .82f};
+        float step[] = {1, 100, 1, 100, .01f};
+        Rotary sender, receiver;
+        double time = 1;
+        sender.observe(axis, false, start[i], 0, true, true, mach, time);
+        sender.observe(axis, false, end[i], 22, true, true, mach, time + .03);
+        auto turn = sender.publish(time + .04);
+        expect(turn.stamp == 2 && turn.target == end[i], "mouse produced a target");
+        receiver.accept(axis, turn, true, true, mach, time + .04);
+        float v = start[i];
+        for (int n = 0; n < 55; n++) {
+            time += .051;
+            int pulses = receiver.drive(axis, v, true, mach, time);
+            expect(std::abs(pulses) <= 4, "pulse bound");
+            v += pulses * step[i];
+            if (!axis)
+                v = std::fmod(v + 360.f, 360.f);
+        }
+        expect(!receiver.pending && receiver.problem.empty() && std::abs(v - end[i]) <= tolerance(axis, mach),
+               "knob convergence");
+        receiver.accept(axis, turn, true, true, mach, time);
+        expect(!receiver.pending, "old target ignored");
+    }
+    Rotary stream;
+    for (unsigned i = 1; i <= 9; i++) {
+        double time = 1. + .033 * i;
+        stream.accept(1, {2 * i, 10000.f + 100 * i, false}, true, true, false, time);
+        int pulses = stream.drive(1, 10000, true, false, time);
+        if (i == 2)
+            expect(pulses == 1, "continuous motion can start while new targets arrive");
+        if (i > 2)
+            expect(!pulses, "no bursts without movement");
+    }
+    expect(!stream.problem.empty(), "stalled streaming selector detected");
+    Systems sys, peer;
+    sys.cdu[2] = {1, 234, 567};
+    peer.cdu[2] = {1, 234, 567};
+    expect(sys.compare(peer).empty(), "matching CDU");
+    peer.cdu[2].title = 42;
+    expect(sys.compare(peer) == "CDU C PAGE", "center CDU divergence");
+    peer.cdu[2].power = unknown;
+    expect(sys.compare(peer).empty(), "missing CDU data");
+    Rotary r1;
+    r1.observe(1, true, 30000, 0, true, true, false, 1);
+    r1.observe(1, true, 31000, 0, true, true, false, 1.05);
+    expect(!r1.publish(1.06).stamp, "automatic changes cannot drive a knob");
+    r1.accept(1, {2, 32000, false}, true, true, false, 2);
+    expect(r1.drive(1, 31000, true, false, 2.05) == 1, "first step");
+    expect(!r1.drive(1, 31000, true, false, 2.4) && !r1.pending && !r1.problem.empty(),
+           "stalled selector stops");
+    r1.accept(2, {4, .78f, true}, true, true, false, 3);
+    expect(!r1.pending, "Mach KIAS conflict");
+    ModeMonitor monitor;
+    Deck a1, b1;
+    a1.lamps[0] = 0;
+    b1.lamps[0] = 1;
+    monitor.update(a1, b1, {}, {}, 1);
+    monitor.update(a1, b1, {}, {}, 1.1);
+    expect(monitor.warning.empty(), "ignore transient lamp mismatch");
+    monitor.update(a1, b1, {}, {}, 2.4);
+    expect(monitor.warning.find("LNAV") != string::npos, "persistent lamp mismatch");
+    a1.lamps[0] = 1;
+    monitor.update(a1, b1, {}, {}, 2.5);
+    expect(monitor.warning.empty(), "mismatch resolved");
+    a1.modes[3] = 1;
+    b1.modes[3] = 2;
+    monitor.update(a1, b1, {}, {}, 3);
+    monitor.update(a1, b1, {}, {}, 5);
+    expect(monitor.warning.find("LATERAL") != string::npos, "mode disagreement");
     std::cout << checks << " model checks passed\n";
 }
 struct Seat {
@@ -164,6 +329,9 @@ void tests() {
     f.values[1] = 136000;
     advance(20);
     expect(c.values[0] == 129800 && f.values[0] == 129800 && c.values[1] == 136000, "concurrent editing");
+    rejects([&] { f.s.takeControl(t); });
+    rejects([&] { c.s.control(t); });
+    expect(c.s.flying() && !f.s.flying(), "no unauthorized FO takeover");
     f.s.control(t);
     advance(5);
     c.s.control(t);
@@ -191,6 +359,8 @@ void tests() {
     f.s.motion.paused = true;
     advance(5);
     expect(!c.s.live(t), "paused");
+    f.s.command(2, 0, t);
+    expect(f.s.events.empty(), "no commands while paused");
     f.s.motion.paused = false;
     advance(5);
     f.s.pilot = {1, "CCA345"};
@@ -258,17 +428,28 @@ void tests() {
 }
 void peer(bool captain, int port) {
     Seat p;
-    p.open(captain, "1234567890123456", port);
+    p.open(captain, "1234567890123456ABCDEF0123456789", port);
     double start = now();
     int step = 0;
     double end = 0;
     p.s.pilot = captain ? Pilot{1, "CPA77"} : Pilot{2, "CPA77A"};
+    if (!captain) {
+        p.s.motion.columns.mask = 63;
+        p.s.motion.columns.value = {11, -32, 11, 11, -32, 11};
+        p.s.motion.deck.moves[1] = {2, 35000, false};
+        p.s.motion.dials[1] = 35000;
+        p.s.motion.deck.lamps[0] = 1;
+    }
     while (now() - start < 18) {
         auto t = now();
         p.tick(t);
         if (p.s.live(t)) {
             if (captain) {
                 if (!step && p.s.pf.requestedUntil > t) {
+                    expect(p.s.other.columns.value[4] == -32 && p.s.other.columns.mask == 63,
+                           "FO yoke across transport");
+                    expect(p.s.other.deck.moves[1].target == 35000 && p.s.other.deck.lamps[0] == 1,
+                           "FO MCP across transport");
                     expect(p.clicks == 1 && p.values[0] == 133500, "cross-platform FO radio / command");
                     p.s.control(t);
                     step++;

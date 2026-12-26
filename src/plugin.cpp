@@ -1,4 +1,5 @@
 #include "sim.hpp"
+#include "invite.hpp"
 #ifdef _WIN32
 #include <GL/gl.h>
 #else
@@ -21,21 +22,45 @@ struct Box {
 };
 struct App {
     Session s;
-    std::array<XPLMCommandRef, 3> keys{};
+    std::array<XPLMCommandRef, 5> keys{};
     Simulator sim{s};
     XPLMWindowID win = nullptr, banner = nullptr;
+    XPLMFlightLoopID visualLoop = nullptr;
     XPLMMenuID menu = nullptr;
     int item = -1;
     bool captain = true;
     std::vector<string> addresses;
     size_t choice = 0;
+    std::vector<string> menuIPs;
+    bool showFeed = false;
+    void menuItems() {
+        menuIPs = interfaces();
+        XPLMClearAllMenuItems(menu);
+        auto add = [&](string title, uintptr_t id) {
+            XPLMAppendMenuItem(menu, title.c_str(), reinterpret_cast<void *>(id), 1);
+        };
+        for (size_t i = 0; i < menuIPs.size(); i++)
+            add("Host & copy invite  /  " + menuIPs[i], 100 + i);
+        add("Join from clipboard  /  FO", 1);
+        add("Refresh LAN and VPN addresses", 2);
+        add("Move to my seat", 3);
+        add("Request, give or return control", 4);
+        add("Captain take control", 5);
+        add("Toggle activity strip", 6);
+        add("Compare weight and fuel", 9);
+        add("Write interface report to Log.txt", 8);
+        add("Disconnect", 7);
+        add("Open crew panel", 0);
+    }
     string ip, code, info, error;
     int focus = 0, page = 0, cdu = 0, left = 0, top = 0;
     double until = 0;
     std::vector<Box> boxes;
     void say(string text) {
         error = std::move(text);
-        until = now() + 6;
+        until = now() + 5;
+        if (banner && !XPLMGetWindowIsVisible(win))
+            XPLMSetWindowIsVisible(banner, 1);
     }
     void status() {
         addresses = interfaces();
@@ -65,7 +90,7 @@ struct App {
         select(0);
         s.stop();
         sim.clear();
-        code.clear();
+        wipe(code);
         page = 0;
         error.clear();
         info = std::move(why);
@@ -88,23 +113,34 @@ struct App {
         }
     }
     void update() {
-        if (!s.wire.open())
+        if (!s.wire.open()) {
+            if (banner && now() > until && XPLMGetWindowIsVisible(banner))
+                XPLMSetWindowIsVisible(banner, 0);
             return;
+        }
         try {
             bool wasActive = s.active;
             sim.tick(now());
             if (!wasActive && s.active) {
-                code.clear();
+                wipe(code);
                 page = 0;
+                XPLMSetWindowIsVisible(win, 0);
+                say(s.me.xp != s.peer.xp ? "Connected / mixed XP versions" : "Connected / Captain flying");
             }
-            if (banner && s.active) {
-                bool visible = !XPLMGetWindowIsVisible(win);
+            if (banner) {
+                double time = now();
+                bool show =
+                    s.active && (showFeed || !sim.mcpAlert.empty() || !s.live(time) || s.radio.held ||
+                                 s.radio.remoteKeyed || s.handingOver() || s.pf.requestedUntil > time ||
+                                 (!s.history.empty() && time - s.history.front().when < 3 &&
+                                  s.history.front().message.find("control") != string::npos));
+                bool visible = !XPLMGetWindowIsVisible(win) && (show || time < until);
                 if (visible != bool(XPLMGetWindowIsVisible(banner)))
                     XPLMSetWindowIsVisible(banner, visible);
             }
         } catch (const std::exception &e) {
             disconnect(e.what());
-            XPLMSetWindowIsVisible(win, 1);
+            say(info);
         }
     }
     void box(int x, int y, int w, int h, Color c) {
@@ -169,8 +205,8 @@ struct App {
                 text(22, 246, "Share the address and one-time code privately.", dim);
             } else {
                 entry(149, 1, "Captain IPv4", ip);
-                entry(198, 2, "Pairing code", spaced());
-                text(22, 258, "Enter 16 digits. Tab changes fields. Enter joins.", dim);
+                entry(198, 2, "Pairing code", code);
+                text(22, 258, "32 characters (0-9, A-F). Tab changes fields.", dim);
             }
             button(22, 284, 477, 14, captain ? "Host a flight" : "Join flight", true);
         } else {
@@ -179,7 +215,7 @@ struct App {
             text(22, 155, "CAPTAIN ADDRESS", dim);
             text(235, 155, captain ? addresses[choice] : ip);
             text(22, 198, "ONE-TIME CODE", dim);
-            text(235, 198, spaced(), mint);
+            text(22, 222, spaced(), mint, 472);
             text(22, 247, "TCP 49777    /    Pairing expires after five minutes", dim);
             button(22, 284, 477, 15, "Cancel");
         }
@@ -231,12 +267,53 @@ struct App {
             text(22, 367, "Link degraded / local flight only", coral);
         else if (s.other.paused || s.motion.paused)
             text(22, 367, "Paused / controls suspended", gold);
+        else if (!sim.mcpAlert.empty())
+            text(22, 367, sim.mcpAlert, gold);
         else if (std::abs(s.other.mass - s.motion.mass) > 500)
             text(22, 367, "Check fuel and payload / mass differs by >500 kg", gold);
         else if (!sim.warning.empty())
             text(22, 367, sim.warning, gold);
         else
             text(22, 367, "Match physical controls before accepting a handoff.", dim);
+    }
+    void weight() {
+        auto &c = s.host ? s.motion : s.other;
+        auto &f = s.host ? s.other : s.motion;
+        text(22, 120, "WEIGHT / KG", dim);
+        text(225, 120, "CAPTAIN", mint);
+        text(363, 120, "FIRST OFFICER", mint);
+        int y = 145;
+        auto row = [&](const char *name, double x, double z, float tolerance, int precision = 0) {
+            text(22, y, name, dim, 195);
+            Color color = std::isfinite(x) && std::isfinite(z) && std::abs(x - z) > tolerance ? gold : white;
+            auto value = [&](int col, double v) {
+                char formatted[32];
+                snprintf(formatted, sizeof formatted, "%.*f", precision, v);
+                text(col, y, std::isfinite(v) ? formatted : "--", color, 130);
+            };
+            value(225, x);
+            value(363, z);
+            y += 22;
+        };
+        auto kg = [](const Motion &m, float value) { return m.load.valid ? value : float(NAN); };
+        row("Gross", c.mass, f.mass, 30);
+        row("Zero fuel", kg(c, c.mass - c.systems.fuel), kg(f, f.mass - f.systems.fuel), 25);
+        row("Empty", kg(c, c.load.empty), kg(f, f.load.empty), 25);
+        row("Payload", kg(c, c.load.payload), kg(f, f.load.payload), 1);
+        row("Fuel total", kg(c, c.systems.fuel), kg(f, f.systems.fuel), 8);
+        for (int i = 0; i < 3; i++)
+            row(i == 0   ? "Left tank"
+                : i == 1 ? "Center tank"
+                         : "Right tank",
+                kg(c, c.load.tanks[i]), kg(f, f.load.tanks[i]), 2);
+        row("ZFW CG shift / m", kg(c, c.load.cg), kg(f, f.load.cg), .005f, 3);
+        row("CG / % MAC", kg(c, c.load.mac < 0 ? NAN : c.load.mac), kg(f, f.load.mac < 0 ? NAN : f.load.mac),
+            .3f, 2);
+        string status = !s.live(now())               ? "Paused or link stale"
+                        : !sim.loadProblem.empty()   ? sim.loadProblem
+                        : !sim.loadCandidate.empty() ? sim.loadCandidate
+                                                     : "Captain load sheet / gross and CG checked locally";
+        text(22, 370, status, sim.loadCandidate.empty() ? dim : gold, 475);
     }
     void pad() {
         bool ready = s.live(now());
@@ -284,25 +361,32 @@ struct App {
              dim);
     }
     void drawBanner() {
-        if (!s.active)
-            return;
         int bottom, right;
         XPLMGetWindowGeometry(banner, &left, &top, &right, &bottom);
         auto time = now();
+        if (!s.active || (time < until && s.live(time) && sim.mcpAlert.empty() && !s.radio.held &&
+                          !s.radio.remoteKeyed && !s.handingOver() && s.pf.requestedUntil <= time)) {
+            box(0, 0, 385, 34, bg);
+            box(0, 0, 4, 34, mint);
+            text(12, 22, error, white, 360);
+            return;
+        }
         bool waiting = captain && !s.pf.fo && s.pf.requestedUntil > time;
         string activity = "Click for crew panel";
         if (!s.history.empty() && time - s.history.front().when < 6)
             activity = s.history.front().message;
+        if (!sim.mcpAlert.empty())
+            activity = sim.mcpAlert;
         if (s.radio.held || s.radio.remoteKeyed)
             activity = s.pttStatus();
         if (waiting)
-            activity = "FO requests control / open panel";
+            activity = "FO requests control / confirm to give";
         if (!s.live(time))
             activity = "Sync suspended / check link or pause";
         box(0, 0, 385, 34, bg);
         box(0, 0, 4, 34, s.live(time) ? mint : gold);
         text(13, 22, s.handingOver() ? "PENDING" : s.pf.fo ? "PF   FO" : "PF   CAPT", mint, 85);
-        text(105, 22, activity, waiting || !s.live(time) ? gold : white, 270);
+        text(105, 22, activity, waiting || !s.live(time) || !sim.mcpAlert.empty() ? gold : white, 270);
     }
     void draw() {
         int b, r;
@@ -317,11 +401,13 @@ struct App {
             snprintf(str, sizeof str, "%s    %s    %d ms RTT    %d ms jitter", captain ? "CAPT" : "FO",
                      s.me.model.c_str(), int(s.clock.rtt * 1000), int(s.clock.jitter * 1000));
             text(195, 30, str, s.live(now()) ? mint : gold);
-            const char *tabs[] = {"Flight", "MCP", "CDU", "VATSIM"};
-            for (int j = 0; j < 4; j++)
-                button(22 + 121 * j, 63, 114, 40 + j, tabs[j], page == j);
+            const char *tabs[] = {"Flight", "MCP", "CDU", "VATSIM", "Weight"};
+            for (int j = 0; j < 5; j++)
+                button(22 + 97 * j, 63, 89, 40 + j, tabs[j], page == j);
             if (page == 0)
                 flight();
+            else if (page == 4)
+                weight();
             else if (page == 3)
                 radios();
             else
@@ -330,7 +416,7 @@ struct App {
             button(185, 388, 148, 23, "Hide panel");
             button(349, 388, 150, 15, "Disconnect");
         } else {
-            text(348, 30, "0.1    /    TEST BUILD", dim);
+            text(348, 30, "0.2    /    TEST BUILD", dim);
             lobby();
         }
         if (now() < until) {
@@ -370,7 +456,7 @@ struct App {
             XPLMSetWindowIsVisible(win, 0);
         else if (id >= 30 && id <= 32)
             cdu = id - 30;
-        else if (id >= 40 && id <= 43)
+        else if (id >= 40 && id <= 44)
             page = id - 40;
         else if (id >= 1000 && s.live(now())) {
             unsigned i = id - 1000;
@@ -387,14 +473,21 @@ int handleCrewKey(XPLMCommandRef cmd, XPLMCommandPhase phase, void *) {
         return 1;
     try {
         bool down = phase == xplm_CommandBegin;
-        if (cmd == a->keys[2]) {
+        if (cmd == a->keys[4]) {
+            if (down) {
+                a->disconnect("Disconnected / local control");
+                a->say(a->info);
+            }
+        } else if (cmd == a->keys[3]) {
+            if (down)
+                a->s.control(now());
+        } else if (cmd == a->keys[2]) {
             if (down)
                 a->s.takeControl(now());
         } else
             a->sim.mic(cmd == a->keys[1], down, now());
     } catch (const std::exception &e) {
         a->say(e.what());
-        XPLMSetWindowIsVisible(a->win, 1);
     }
     return 1;
 }
@@ -442,9 +535,15 @@ void key(XPLMWindowID, char ch, XPLMKeyFlags flags, char vk, void *, int lost) {
             a->select(0);
         else if (vk == XPLM_VK_RETURN)
             a->click(14);
-        else if (((ch >= '0' && ch <= '9') || (a->focus == 1 && ch == '.')) &&
-                 v.size() < (a->focus == 1 ? 15 : 16))
-            v += ch;
+        else {
+            if (ch >= 'a' && ch <= 'f')
+                ch = char(ch - 'a' + 'A');
+            bool digit = ch >= '0' && ch <= '9';
+            if (a->focus == 1 && v.size() < 15 && (digit || ch == '.'))
+                v += ch;
+            if (a->focus == 2 && v.size() < 32 && (digit || (ch >= 'A' && ch <= 'F')))
+                v += ch;
+        }
     } catch (const std::exception &e) {
         a->say(e.what());
     }
@@ -454,9 +553,75 @@ float loop(float, float, int, void *) {
         a->update();
     return -1;
 }
-void menu(void *, void *) {
+void menu(void *, void *arg) {
     try {
-        a->show();
+        auto id = reinterpret_cast<uintptr_t>(arg);
+        if (!id) {
+            a->show();
+            return;
+        }
+        if (id == 2) {
+            a->menuItems();
+            return;
+        }
+        if (id == 9) {
+            check(a->s.active, "Connect first");
+            a->page = 4;
+            a->show();
+            return;
+        }
+        if (id == 8) {
+            std::istringstream report(a->sim.report());
+            string line;
+            while (std::getline(report, line))
+                XPLMDebugString((line + "\n").c_str());
+            a->say("Interface report written to Log.txt");
+            return;
+        }
+        if (id == 7) {
+            a->disconnect("Disconnected / local control");
+            a->say(a->info);
+            return;
+        }
+        if (id == 6) {
+            a->showFeed = !a->showFeed;
+            a->say(a->showFeed ? "Activity strip enabled" : "Activity strip hidden");
+            return;
+        }
+        if (id == 3 || id == 4 || id == 5) {
+            check(a->s.active, "Connect first");
+            if (id == 3)
+                a->click(22);
+            if (id == 4)
+                a->s.control(now());
+            if (id == 5)
+                a->s.takeControl(now());
+            return;
+        }
+        check(!a->s.wire.open(), "Disconnect before starting another session");
+        if (id == 1) {
+            auto invite = parseInvite(pasteInvitation());
+            a->captain = false;
+            a->ip = invite.first;
+            a->code = std::move(invite.second);
+            a->connect();
+            wipe(a->code);
+            XPLMSetWindowIsVisible(a->win, 0);
+            a->say("Joining Captain...");
+        } else if (id >= 100 && id - 100 < a->menuIPs.size()) {
+            a->addresses = a->menuIPs;
+            a->choice = id - 100;
+            a->captain = true;
+            a->connect();
+            if (!copyInvitation(invitation(a->addresses[a->choice], a->code))) {
+                a->disconnect("Cannot copy invite");
+                a->say(a->info);
+                return;
+            }
+            wipe(a->code);
+            XPLMSetWindowIsVisible(a->win, 0);
+            a->say("Invite copied / send privately to FO");
+        }
     } catch (const std::exception &e) {
         a->say(e.what());
     }
@@ -516,14 +681,28 @@ PLUGIN_API int XPluginStart(char *name, char *sig, char *desc) {
         a->banner = XPLMCreateWindowEx(&w);
         a->item = XPLMAppendMenuItem(XPLMFindPluginsMenu(), "CrewLink 777", nullptr, 1);
         a->menu = XPLMCreateMenu("CrewLink 777", XPLMFindPluginsMenu(), a->item, menu, nullptr);
-        XPLMAppendMenuItem(a->menu, "Open crew panel", nullptr, 1);
-        a->keys = {XPLMCreateCommand("crewlink777/radio_ptt", "CrewLink 777: Radio PTT (hold)"),
-                   XPLMCreateCommand("crewlink777/captain_priority_ptt",
-                                     "CrewLink 777: Captain priority PTT (hold)"),
-                   XPLMCreateCommand("crewlink777/captain_takeover", "CrewLink 777: Captain take control")};
+        a->menuItems();
+        a->keys = {
+            XPLMCreateCommand("crewlink777/radio_ptt", "CrewLink 777: Radio PTT (hold)"),
+            XPLMCreateCommand("crewlink777/captain_priority_ptt",
+                              "CrewLink 777: Captain priority PTT (hold)"),
+            XPLMCreateCommand("crewlink777/captain_takeover", "CrewLink 777: Captain take control"),
+            XPLMCreateCommand("crewlink777/handoff", "CrewLink 777: Request, give or return control"),
+            XPLMCreateCommand("crewlink777/disconnect", "CrewLink 777: Disconnect and resume local control")};
         for (auto cmd : a->keys)
             if (cmd)
                 XPLMRegisterCommandHandler(cmd, handleCrewKey, 1, nullptr);
+        XPLMCreateFlightLoop_t vis{};
+        vis.structSize = sizeof vis;
+        vis.phase = xplm_FlightLoop_Phase_AfterFlightModel;
+        vis.callbackFunc = [](float, float, int, void *) -> float {
+            if (a)
+                a->sim.afterFlightModel(now());
+            return -1;
+        };
+        a->visualLoop = XPLMCreateFlightLoop(&vis);
+        if (a->visualLoop)
+            XPLMScheduleFlightLoop(a->visualLoop, -1, 1);
         XPLMRegisterFlightLoopCallback(loop, -1, nullptr);
         return 1;
     } catch (...) {
@@ -548,6 +727,8 @@ PLUGIN_API void XPluginStop() {
         if (cmd)
             XPLMUnregisterCommandHandler(cmd, handleCrewKey, 1, nullptr);
     XPLMUnregisterFlightLoopCallback(loop, nullptr);
+    if (a->visualLoop)
+        XPLMDestroyFlightLoop(a->visualLoop);
     XPluginDisable();
     XPLMDestroyMenu(a->menu);
     XPLMRemoveMenuItem(XPLMFindPluginsMenu(), a->item);

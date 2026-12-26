@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <CommonCrypto/CommonHMAC.h>
 #endif
+#include "../third_party/monocypher/monocypher.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -103,15 +104,24 @@ inline Bytes randomBytes(size_t n) {
 #endif
     return out;
 }
+inline void wipe(Bytes &b) {
+    if (!b.empty())
+        crypto_wipe(b.data(), b.size());
+    b.clear();
+}
+inline bool validCode(const string &code) {
+    return code.size() == 32 && code.find_first_not_of("0123456789ABCDEF") == string::npos;
+}
 inline string newCode() {
+    const char *hex = "0123456789ABCDEF";
+    auto bytes = randomBytes(16);
     string out;
-    while (out.size() < 16)
-        for (unsigned char b : randomBytes(24)) {
-            if (b < 250)
-                out += char('0' + b % 10);
-            if (out.size() == 16)
-                break;
-        }
+    out.reserve(32);
+    for (unsigned char byte : bytes) {
+        out += hex[byte >> 4];
+        out += hex[byte & 15];
+    }
+    wipe(bytes);
     return out;
 }
 inline Bytes mac(const Bytes &key, const Bytes &data) {
@@ -135,14 +145,54 @@ inline Bytes mac(const Bytes &key, const Bytes &data) {
 #endif
     return result;
 }
-inline bool same(const Bytes &a, const Bytes &b) {
-    if (a.size() != b.size())
-        return false;
-    volatile unsigned diff = 0;
-    for (size_t i = 0; i < a.size(); i++)
-        diff = diff | unsigned(a[i] ^ b[i]);
-    return diff == 0;
+inline const uint8_t *octets(const Bytes &b) {
+    return reinterpret_cast<const uint8_t *>(b.data());
 }
+inline bool same(const Bytes &a, const Bytes &b) {
+    return a.size() == 32 && b.size() == 32 && crypto_verify32(octets(a), octets(b)) == 0;
+}
+// One ordered Monocypher stream for each direction. Only the handshake
+// exchanges public challenges and keyed proofs outside the encrypted stream.
+class RecordStream {
+    crypto_aead_ctx ctx{};
+    bool ready = false;
+
+  public:
+    RecordStream() = default;
+    RecordStream(const RecordStream &) = delete;
+    RecordStream &operator=(const RecordStream &) = delete;
+    ~RecordStream() { reset(); }
+    void reset() {
+        crypto_wipe(&ctx, sizeof(ctx));
+        ready = false;
+    }
+    void init(const Bytes &secret, const Bytes &context) {
+        reset();
+        auto key = mac(secret, "CL777/4/key/" + context);
+        auto nonce = mac(secret, "CL777/4/nonce/" + context);
+        crypto_aead_init_x(&ctx, octets(key), octets(nonce));
+        wipe(nonce);
+        wipe(key);
+        ready = true;
+    }
+    Bytes seal(const Bytes &b) {
+        check(ready && !b.empty() && b.size() <= 4080, "Bad record length");
+        Bytes record(16 + b.size(), 0);
+        auto out = reinterpret_cast<uint8_t *>(record.data());
+        crypto_aead_write(&ctx, out + 16, out, nullptr, 0, octets(b), b.size());
+        return record;
+    }
+    Bytes open(const Bytes &record) {
+        check(ready && record.size() > 16 && record.size() <= 4096, "Bad record length");
+        Bytes result(record.size() - 16, 0);
+        if (crypto_aead_read(&ctx, reinterpret_cast<uint8_t *>(result.data()), octets(record), nullptr, 0,
+                             octets(record) + 16, result.size()) != 0) {
+            reset();
+            throw std::runtime_error("Record authentication failed");
+        }
+        return result;
+    }
+};
 inline bool privateIP(in_addr ip) {
     auto x = ntohl(ip.s_addr);
     return (x >> 24) == 10 || (x >> 24) == 127 || (x >> 20) == 0xac1 || (x >> 16) == 0xc0a8 ||
@@ -244,10 +294,11 @@ inline void configure(Socket s) {
 }
 
 // One peer, bounded non-blocking work per frame. New nonces and directional
-// session keys on every connection. Transport privacy comes from the VPN.
+// session keys on every connection. Only accept private addresses.
 class Link {
     Socket s = bad;
-    string input, output, secret, txKey, rxKey, challenge;
+    string input, output, secret, challenge, proof;
+    RecordStream outbound, inbound;
     uint32_t tx = 0, rx = 0;
     double since = 0;
     enum Step { Off, Listen, Connecting, WaitHello, WaitProof, WaitConfirm, Ready } stage = Off;
@@ -259,26 +310,29 @@ class Link {
         output += b;
     }
     void keys(const Bytes &both, bool host) {
-        auto c = mac(secret, "CL777/2/C" + both), f = mac(secret, "CL777/2/F" + both);
-        txKey = host ? c : f;
-        rxKey = host ? f : c;
-        secret.clear();
+        auto c = "C/" + both, f = "F/" + both;
+        outbound.init(secret, host ? c : f);
+        inbound.init(secret, host ? f : c);
+        proof = mac(secret, "CL777/4/proof/" + both);
+        wipe(secret);
     }
     void handshake(const Bytes &b) {
         if (stage == WaitHello) {
-            check(b.size() == 21 && b.substr(0, 5) == "CL772", "Protocol mismatch");
+            check(b.size() == 21 && b.substr(0, 5) == "CL774", "Protocol mismatch");
             auto nonce = randomBytes(16);
             keys(b + nonce, false);
-            raw(nonce + mac(txKey, "join"));
+            raw(nonce + mac(proof, "join"));
             stage = WaitConfirm;
         } else if (stage == WaitProof) {
             check(b.size() == 48);
             keys(challenge + b.substr(0, 16), true);
-            check(same(b.substr(16), mac(rxKey, "join")), "Incorrect code. Host again");
-            raw(mac(txKey, "accept"));
+            check(same(b.substr(16), mac(proof, "join")), "Incorrect code. Host again");
+            raw(mac(proof, "accept"));
+            wipe(proof);
             stage = Ready;
         } else {
-            check(stage == WaitConfirm && same(b, mac(rxKey, "accept")), "Pairing failed");
+            check(stage == WaitConfirm && same(b, mac(proof, "accept")), "Pairing failed");
+            wipe(proof);
             stage = Ready;
         }
     }
@@ -296,18 +350,18 @@ class Link {
         tx = rx = 0;
         input.clear();
         output.clear();
-        secret.clear();
+        wipe(secret);
         challenge.clear();
-        txKey.clear();
-        rxKey.clear();
+        wipe(proof);
+        outbound.reset();
+        inbound.reset();
     }
     bool open() const { return stage != Off; }
     bool paired() const { return stage == Ready; }
     bool listening() const { return stage == Listen; }
     void start(bool host, const string &ip, const string &code, double t, int port = Port) {
         stop();
-        check(code.size() == 16 && code.find_first_not_of("0123456789") == string::npos,
-              "Enter the 16-digit code");
+        check(validCode(code), "Enter the 32-character pairing code");
         auto a = address(ip, port);
         try {
             s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -339,7 +393,7 @@ class Link {
         Writer w;
         w.u32(++tx);
         w.b += payload;
-        raw(w.b + mac(txKey, w.b));
+        raw(outbound.seal(w.b));
     }
     void flush() {
         if (output.empty())
@@ -370,7 +424,7 @@ class Link {
             s = p;
             configure(s);
             since = t;
-            challenge = "CL772" + randomBytes(16);
+            challenge = "CL774" + randomBytes(16);
             raw(challenge);
             stage = WaitProof;
         }
@@ -418,9 +472,7 @@ class Link {
                 handshake(msg);
                 continue;
             }
-            check(msg.size() > 36);
-            auto body = msg.substr(0, msg.size() - 32);
-            check(same(msg.substr(body.size()), mac(rxKey, body)), "Invalid authentication");
+            auto body = inbound.open(msg);
             Reader r{body};
             check(rx != UINT32_MAX && r.u32() == ++rx, "Out of sequence");
             handle(r);

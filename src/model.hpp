@@ -1,5 +1,6 @@
 #pragma once
-#include "link.hpp"
+#include "mcp.hpp"
+#include "load.hpp"
 #include <cstdio>
 #include <deque>
 #include <functional>
@@ -59,12 +60,142 @@ inline string networkWarning(const Pilot &c, const Pilot &f) {
         return "CAPT: connect xPilot in Pilot mode";
     return "xPilot: CAPT Pilot / FO Observer";
 }
+// FF uses separate animation channels for each column and its reflection.
+// Preserve the native animation units instead of assuming a stick-to-angle scale.
+inline constexpr const char *columnPaths[] = {"leftYokePitch",  "leftYokeRoll",  "leftYokePitchRef",
+                                              "rightYokePitch", "rightYokeRoll", "rightYokePitchRef"};
+struct Columns {
+    std::array<float, 6> value{};
+    uint8_t mask = 0;
+    void write(Writer &w) const {
+        w.u8(mask);
+        for (unsigned i = 0; i < value.size(); i++)
+            if (mask & (1u << i))
+                w.f(value[i]);
+    }
+    static Columns read(Reader &r) {
+        Columns c;
+        c.mask = uint8_t(r.u8());
+        check(c.mask < 64);
+        for (unsigned i = 0; i < c.value.size(); i++)
+            if (c.mask & (1u << i))
+                c.value[i] = r.f(-180, 180);
+        return c;
+    }
+};
+// Discrepancy checks for systems that FF calculates locally.
+inline constexpr const char *systemLamps[] = {"batteryOFF",
+                                              "apuGenOFF",
+                                              "leftGenOFF",
+                                              "rightGenOFF",
+                                              "leftBackupGenOFF",
+                                              "rightBackupGenOFF",
+                                              "airLeftPackOFF",
+                                              "airRightPackOFF",
+                                              "airLeftEngOFF",
+                                              "airRightEngOFF",
+                                              "airApuOFF",
+                                              "leftEngFAULT",
+                                              "rightEngFAULT",
+                                              "leftElecFAULT",
+                                              "rightElecFAULT",
+                                              "autostartOFF",
+                                              "fuelLeftPumpAftPRESS",
+                                              "fuelRightPumpAftPRESS",
+                                              "fuelLeftPumpFwdPRESS",
+                                              "fuelRightPumpFwdPRESS",
+                                              "fuelCenterPumpLeftPRESS",
+                                              "fuelCenterPumpRightPRESS"};
+// Compare the page title and scratchpad independently on the corresponding
+// unit. Ignore the live data rows, e.g. fuel predictions and changing ETAs.
+struct CduCheck {
+    uint8_t power = unknown;
+    uint32_t title = 0, scratch = 0;
+    static uint32_t checksum(const char *bytes, int width) {
+        // Non-security checksum. Zero denotes a missing or partial read.
+        uint32_t sum = 2166136261u;
+        for (int i = 0; i < width; i++)
+            sum = (sum ^ uint8_t(bytes[i])) * 16777619u;
+        return sum ? sum : 1;
+    }
+    void write(Writer &w) const {
+        w.u8(power);
+        w.u32(title);
+        w.u32(scratch);
+    }
+    static CduCheck read(Reader &r) {
+        auto power = r.u8();
+        check(power <= 1 || power == unknown, "Invalid CDU status");
+        return {uint8_t(power), r.u32(), r.u32()};
+    }
+    string compare(const CduCheck &p) const {
+        if (power == unknown || p.power == unknown)
+            return {};
+        if (power != p.power)
+            return "POWER";
+        if (!power)
+            return {};
+        if (title && p.title && title != p.title)
+            return "PAGE";
+        if (scratch && p.scratch && scratch != p.scratch)
+            return "SCRATCHPAD";
+        return {};
+    }
+};
+struct Systems {
+    std::array<CduCheck, 3> cdu{};
+    uint32_t lamps = 0, available = 0;
+    std::array<float, 2> n1{-1, -1};
+    float fuel = -1;
+    void write(Writer &w) const {
+        w.u32(lamps);
+        w.u32(available);
+        for (auto n : n1)
+            w.f(n);
+        w.f(fuel);
+        for (auto &c : cdu)
+            c.write(w);
+    }
+    static Systems read(Reader &r) {
+        Systems x;
+        x.lamps = r.u32();
+        x.available = r.u32();
+        check(x.available < (1u << std::size(systemLamps)) && !(x.lamps & ~x.available),
+              "Invalid systems status");
+        for (auto &n : x.n1)
+            n = r.f(-1, 200);
+        x.fuel = r.f(-1, 300000);
+        for (auto &c : x.cdu)
+            c = CduCheck::read(r);
+        return x;
+    }
+    string compare(const Systems &other) const {
+        unsigned mismatches = (lamps ^ other.lamps) & available & other.available;
+        for (unsigned i = 0; i < std::size(systemLamps); i++)
+            if (mismatches & (1u << i))
+                return systemLamps[i];
+        for (unsigned i = 0; i < 2; i++)
+            if (n1[i] >= 0 && other.n1[i] >= 0 && std::abs(n1[i] - other.n1[i]) > 8)
+                return i ? "RIGHT ENGINE N1" : "LEFT ENGINE N1";
+        if (fuel >= 0 && other.fuel >= 0 && std::abs(fuel - other.fuel) > 500)
+            return "FUEL / >500 KG";
+        for (unsigned i = 0; i < cdu.size(); i++) {
+            auto issue = cdu[i].compare(other.cdu[i]);
+            if (!issue.empty())
+                return string("CDU ") + "LRC"[i] + " " + issue;
+        }
+        return {};
+    }
+};
 struct Motion {
+    Load load;
+    Systems systems;
+    Columns columns;
     double lat = 0, lon = 0, alt = 0;
     std::array<float, 3> vel{}, rates{}, stick{};
     std::array<float, 4> q{1, 0, 0, 0};
     std::array<float, 2> thrust{}, brakes{};
-    // Standard dial indications are telemetry only. FF owns the autopilot.
+    Deck deck;
     std::array<float, 4> dials{};
     float trim = 0, mass = 0;
     bool ground = true, paused = false;
@@ -86,6 +217,10 @@ struct Motion {
             w.f(x);
         for (auto x : dials)
             w.f(x);
+        load.write(w);
+        systems.write(w);
+        columns.write(w);
+        deck.write(w);
         w.f(trim);
         w.f(mass);
         w.u8(ground);
@@ -116,10 +251,16 @@ struct Motion {
             x = r.f(0, 1);
         for (auto &x : m.dials)
             x = r.f(-100000, 100000);
+        m.load = Load::read(r);
+        m.systems = Systems::read(r);
+        m.columns = Columns::read(r);
+        m.deck = Deck::read(r);
         m.trim = r.f(-1, 1);
         m.mass = r.f(0, 600000);
-        m.ground = r.u8() != 0;
-        m.paused = r.u8() != 0;
+        unsigned ground = r.u8(), paused = r.u8();
+        check(ground <= 1 && paused <= 1, "Invalid motion flags");
+        m.ground = ground;
+        m.paused = paused;
         return m;
     }
     double distance(const Motion &other) const {
@@ -208,6 +349,71 @@ inline std::vector<Datum> fields() {
                       "cutoffLeftLever",
                       "cutoffRightLever"})
         v.push_back({name, string("1-sim/ckpt/") + name + "/stat", "", -1, 10, 0, true});
+    // Only use those selectors that the running FF build exposes. Skip
+    // guarded emergency actions, services, account operations and local audio.
+    for (auto name : {"adiruSwitch",
+                      "hydAirC1Switch",
+                      "hydAirC2Switch",
+                      "hydElecLeftSwitch",
+                      "hydElecRightSwitch",
+                      "fuelAuxPumpSwitch",
+                      "fuelCenterCrossAftSwitch",
+                      "fuelCenterCrossFwdSwitch",
+                      "startAutostartSwitch",
+                      "windowFwdLeftSwitch",
+                      "windowFwdRightSwitch",
+                      "windowSideLeftSwitch",
+                      "windowSideRightSwitch",
+                      "passSignsNosmockingSwitch",
+                      "stormLightSwitch",
+                      "floorLgtSwitch",
+                      "indLightTestSwitch",
+                      "ckptTempSwitch",
+                      "cargoTempSelLSwitch",
+                      "cargoTempSelRSwitch",
+                      "standbyPowerSwitch",
+                      "fmcModeSwitch",
+                      "xpndrAltSourceSwitch",
+                      "xpndrActiveSwitch",
+                      "xpndrLtcasAirspaceSwitch",
+                      "xpndrLtcasRefSwitch",
+                      "xpndrRtcasAirspaceSwitch",
+                      "xpndrRtcasRefSwitch"}) {
+        v.push_back({name, string("1-sim/ckpt/") + name + "/stat", "", -1, 12, 0, true});
+    }
+    for (auto side : {"cpt", "fo"}) {
+        for (auto part : {"HsiModeSwitch", "HsiRangeSwitch", "HsiVorLSwitch", "HsiVorRSwitch",
+                          "InbrdDspNormSwitch", "TimerRunSwitch", "TimerDateSwitch"}) {
+            string base = string(side) + part;
+            v.push_back({base, "1-sim/ckpt/" + base + "/stat", "", -1, 12, 0, true});
+        }
+        const bool right = string(side) == "fo";
+        string suffix = right ? "copilot" : "pilot", label = right ? "FO " : "CAPT ";
+        string gauge = "sim/cockpit2/gauges/actuators/";
+        v.push_back({label + "BARO", gauge + "barometer_setting_in_hg_" + suffix, "", 22, 33, .0005f, false});
+        v.push_back(
+            {label + "RA MIN", gauge + "radio_altimeter_bug_ft_" + suffix, "", -100, 5000, .1f, false});
+        string efis = "sim/cockpit2/EFIS/";
+        v.push_back({label + "MAP MODE", efis + "map_mode" + (right ? "_copilot" : ""), "", 0, 10, 0, true});
+        v.push_back(
+            {label + "MAP RANGE", efis + "map_range" + (right ? "_copilot" : ""), "", 0, 12, 0, true});
+    }
+    for (auto name :
+         {"domeLightRotary", "ovhdLightRotary", "glareshieldFloodRotary", "glareshieldPanelRotary",
+          "aisleStandFloodRotary", "aisleStandPnlRotary", "masterBrightLightRotary", "lwrDspBrtLargeRotary",
+          "lwrDspBrtSmallRotary", "uprDsplBrtRotary", "wxrFoTiltRotary", "wxrCptTiltRotary",
+          "wxrFoGearRotary", "wxrCptGearRotary", "cptHsiBaroModeRotary", "foHsiBaroModeRotary",
+          "cptHsiMinsModeRotary", "foHsiMinsModeRotary"}) {
+        v.push_back({name, string("1-sim/ckpt/") + name + "/stat", "", -360, 360, .002f, false});
+    }
+    for (auto side : {"cpt", "fo"}) {
+        for (auto part : {"Flood", "Pnl", "InbdDspl", "OutbdDspl", "Wxr"}) {
+            string base = string(side) + "FwdPanelBrt" + part + "Rotary";
+            v.push_back({base, "1-sim/ckpt/" + base + "/stat", "", -360, 360, .002f, false});
+        }
+    }
+    v.push_back({"RUDDER TRIM", ctrl + "rudder_trim", "", -1, 1, .001f, false});
+    v.push_back({"AILERON TRIM", ctrl + "aileron_trim", "", -1, 1, .001f, false});
     for (auto name :
          {"beacon_on", "navigation_lights_on", "strobe_lights_on", "taxi_light_on", "fasten_seat_belts"})
         v.push_back({name, string("sim/cockpit2/switches/") + name, "", 0, 1, 0, true});
@@ -234,6 +440,8 @@ inline std::vector<Action> actions() {
           "hydEngRight", "hydElecC1", "hydElecC2",   "togaLeft",     "togaRight",     "apDiscLeft",
           "apDiscRight", "cptMaster", "foMaster"})
         push(name, string(name) + "Button");
+    push("MCP speed intervention", "mcpSpdPush");
+    push("MCP altitude intervention", "mcpAltPush");
     for (auto side : {"L", "R", "B"}) {
         string prefix = string("cdu") + side, label = string("CDU ") + side + " ";
         for (auto key :
@@ -246,6 +454,40 @@ inline std::vector<Action> actions() {
             for (char n = '1'; n <= '6'; n++)
                 push(label + col + n, prefix + col + n);
     }
+    for (auto side : {"L", "R", "B"})
+        for (auto dir : {"+", "-"})
+            v.push_back({string("BRIGHTNESS CDU ") + side + " " + dir,
+                         string("1-sim/command/cdu") + side + "BrtRotary_rotary" + dir, ""});
+    for (auto base : {"leftBackupGenButton",   "rightBackupGenButton",    "leftBusTieButton",
+                      "rightBusTieButton",     "leftBleedIslnButton",     "rightBleedIslnButton",
+                      "centerBleedIslnButton", "leftTrimAirButton",       "rightTrimAirButton",
+                      "recircFansButton",      "recircFansLowerButton",   "gasperButton",
+                      "humidButton",           "equipCoolButton",         "aftOutflowButton",
+                      "fwdOutflowButton",      "cabinPassButton",         "cabinUtilButton",
+                      "thrustAsymCompButton",  "masterBrightLightButton", "rudderTrimCancleButton",
+                      "stbyAppButton",         "stbyHpInButton",          "stbyMinusButton",
+                      "stbyPlusButton",        "stbyRstButton",           "bottomDsplCtrlButton",
+                      "mfdCContButton",        "mfdLContButton",          "mfdRContButton",
+                      "mfdRclButton",          "wxrAutoButton",           "wxrLrButton",
+                      "wxrTestButton",         "padLInbdButton",          "padLLwrCtrButton",
+                      "padRInbdButton",        "padRLwrCtrButton"})
+        push(base, base);
+    for (auto page :
+         {"Air", "Cam", "Chkl", "Comm", "Door", "Elec", "Eng", "Fctl", "Fuel", "Gear", "Hyd", "Nav", "Stat"})
+        push(string("MFD ") + page, string("mfdPage") + page + "Buttom");
+    for (auto side : {"cpt", "fo"}) {
+        for (auto function :
+             {"Arpt", "Ctr", "Data", "Fpv", "Mtrs", "Pos", "Rst", "Sta", "Std", "Terr", "Tfc", "Wpt", "Wxr"})
+            push(string(side) + " EFIS " + function, string(side) + "Hsi" + function + "Button");
+        for (auto function : {"AirData", "Clock", "DsplCtrl", "Nav", "TimerChr"})
+            push(string(side) + " " + function, string(side) + function + "Button");
+    }
+    for (auto side : {"Cpt", "Fo"})
+        for (auto function : {"Gc", "Map", "Tfr", "Wx", "Wxt"})
+            push(string(side) + " WXR " + function, string("wxr") + side + function + "Button");
+    for (auto side : {"L", "R", "B"})
+        for (auto key : {"Cvhf", "Lhf", "Lvhf", "Rhf", "Rvhf", "am", "off"})
+            push(string("RAD ") + side + " " + key, string("rad") + side + key + "Button");
     return v;
 }
 struct Register {

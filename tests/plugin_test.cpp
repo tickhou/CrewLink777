@@ -2,12 +2,26 @@
 #include "../src/plugin.cpp"
 #include <cassert>
 #include <iostream>
+#include <thread>
 
+static string mockClipboard, mockReport;
+void XPLMDebugString(const char *text) {
+    mockReport += text;
+}
+bool crew::copyInvitation(const string &value) {
+    mockClipboard = value;
+    return true;
+}
+string crew::pasteInvitation() {
+    return mockClipboard;
+}
+void XPLMClearAllMenuItems(XPLMMenuID) {
+}
 struct FakeRef {
     int type = xplmType_Float;
     double v = 0;
     std::string bytes;
-    std::array<float, 4> vec{};
+    std::array<float, 9> vec{};
 };
 struct FakeCommand {
     void *context = nullptr;
@@ -57,7 +71,7 @@ int XPLMGetDatab(XPLMDataRef r, void *buf, int, int n) {
     return int(size);
 }
 int XPLMGetDatavf(XPLMDataRef r, float *to, int, int n) {
-    assert(n <= 4);
+    assert(n <= 9);
     std::copy_n(get(r).vec.begin(), n, to);
     return n;
 }
@@ -66,7 +80,7 @@ int XPLMGetDatavi(XPLMDataRef, int *out, int, int) {
     return 1;
 }
 void XPLMSetDatavf(XPLMDataRef r, float *from, int, int n) {
-    assert(n <= 4);
+    assert(n <= 9);
     std::copy_n(from, n, get(r).vec.begin());
 }
 void XPLMGetVersions(int *v, int *sdk, XPLMHostApplicationID *) {
@@ -116,6 +130,17 @@ void XPLMCommandEnd(XPLMCommandRef h) {
 void XPLMCommandOnce(XPLMCommandRef h) {
     XPLMCommandBegin(h);
     XPLMCommandEnd(h);
+}
+XPLMCreateFlightLoop_t visual{};
+XPLMFlightLoopID XPLMCreateFlightLoop(XPLMCreateFlightLoop_t *v) {
+    assert(v->phase == xplm_FlightLoop_Phase_AfterFlightModel);
+    visual = *v;
+    return (XPLMFlightLoopID)&visual;
+}
+void XPLMScheduleFlightLoop(XPLMFlightLoopID, float, int) {
+}
+void XPLMDestroyFlightLoop(XPLMFlightLoopID) {
+    visual = {};
 }
 void XPLMRegisterFlightLoopCallback(XPLMFlightLoop_f, float, void *) {
     loops++;
@@ -192,6 +217,181 @@ void glVertex2i(GLint, GLint) {
 }
 void glEnd() {
 }
+// Two independent fake dataref and command registries. Frames pass through
+// the real TCP transport and both simulator adapters, without panel clicks.
+void twinCockpits() {
+    Session captain, officer;
+    Simulator left(captain), right(officer);
+    data.clear();
+    cmds.clear();
+    const string alt = "sim/cockpit2/autopilot/altitude_dial_ft";
+    const string knob = "1-sim/ckpt/mcpAltRotary/anim";
+    const string up = "1-sim/command/mcpAltRotary_rotary+";
+    const string down = "1-sim/command/mcpAltRotary_rotary-";
+    const string wheel = "1-sim/ckpt/rightYokeRoll/anim";
+    const string pitch = "1-sim/ckpt/leftYokePitch/anim";
+    const string roll = "sim/cockpit2/controls/yoke_roll_ratio";
+    const string beacon = "1-sim/ckpt/beaconLightSwitch/stat";
+    const string lnav = "1-sim/command/mcpLnavButton_button";
+    const string weather = "1-sim/command/foHsiWxrButton_button";
+    const string page = "1-sim/command/mfdPageFctlButtom_button";
+    const string cdu = "1-sim/command/cduRlegsButton_button";
+    for (auto n : {"local_x", "local_y", "local_z", "local_vx", "local_vy", "local_vz", "P", "Q", "R"})
+        data[left.pos + n].type = xplmType_Double;
+    data[left.pos + "q"] = {xplmType_FloatArray, 0, "", {1, 0, 0, 0}};
+    data[left.throttle].type = xplmType_FloatArray;
+    data["sim/flightmodel/failures/onground_any"].v = 1;
+    data[wheel].v = data[pitch].v = data[roll].v = data[beacon].v = 0;
+    data[alt].v = 10000;
+    data[knob].v = 0;
+    for (auto &action : captain.buttons) {
+        cmds[action.path] = {};
+        if (!action.button.empty())
+            data[action.button].v = 0;
+    }
+    const string fuelTotal = "sim/flightmodel/weight/m_fuel_total", gross = "sim/flightmodel/weight/m_total";
+    const string brake = left.control + "parking_brake_ratio",
+                 ground = "sim/flightmodel/failures/onground_any";
+    data[brake].v = 1;
+    data["sim/aircraft/view/acf_ICAO"] = {xplmType_Data, 0, "B77W"};
+    data["sim/aircraft/overflow/acf_tank_rat"] = {xplmType_FloatArray, 0, "", {.215f, .57f, .215f}};
+    data[Simulator::emptyPath].v = 150000;
+    data[Simulator::tankPath] = {xplmType_FloatArray, 0, "", {18000, 24000, 18000}};
+    data[Simulator::stationPath] = {xplmType_FloatArray, 0, "", {13000, 17000}};
+    data[Simulator::payloadPath].v = 30000;
+    data[Simulator::cgPath].v = .35;
+    data[Simulator::percentPath].v = 27;
+    auto total = [&]() {
+        data[fuelTotal].v = sumKg(data[Simulator::tankPath].vec);
+        data[gross].v = data[Simulator::emptyPath].v + data[fuelTotal].v + data[Simulator::payloadPath].v;
+    };
+    total();
+    auto otherData = data;
+    otherData[Simulator::tankPath].vec = {12000, 0, 12000};
+    otherData[Simulator::payloadPath].v = 21000;
+    otherData[Simulator::cgPath].v = .12;
+    auto otherCommands = cmds;
+    auto swapSeat = [&] {
+        data.swap(otherData);
+        cmds.swap(otherCommands);
+    };
+    double t = now();
+    auto pin = newCode();
+    int port = 57000 + int(uint8_t(randomBytes(1)[0]));
+    Identity plane{"B77W", "020613", 12};
+    captain.start(true, "127.0.0.1", pin, plane, left.bind(), t, port);
+    swapSeat();
+    officer.start(false, "127.0.0.1", pin, plane, right.bind(), t, port);
+    swapSeat();
+    int applied = 0;
+    auto step = [&](int count) {
+        while (count--) {
+            t += .034;
+            total();
+            left.tick(t);
+            left.afterFlightModel(t);
+            // Stand in for FF's incremental command-to-dial response.
+            int delta = cmds[up].pressed - cmds[down].pressed - applied;
+            data[alt].v += delta * 100;
+            data[knob].v += delta * 5;
+            applied += delta;
+            swapSeat();
+            total();
+            right.tick(t);
+            right.afterFlightModel(t);
+            swapSeat();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    step(20);
+    assert(captain.live(t) && officer.live(t));
+    assert(otherData[Simulator::tankPath].vec == data[Simulator::tankPath].vec);
+    assert(otherData[Simulator::payloadPath].v == 30000);
+    assert(std::abs(otherData[Simulator::cgPath].v - .35) < .001);
+    assert(data[gross].v == 240000 && otherData[gross].v == 240000);
+    otherData[beacon].v = 1;
+    otherData[alt].v = 11300;
+    otherData[knob].v = 65;
+    for (auto &action : officer.buttons)
+        if (action.path == lnav || action.path == weather || action.path == page || action.path == cdu)
+            otherData[action.button].v = 1;
+    step(3);
+    for (auto &action : officer.buttons)
+        if (!action.button.empty())
+            otherData[action.button].v = 0;
+    step(38);
+    assert(data[beacon].v == 1 && data[alt].v == 11300 && applied == 13);
+    for (auto &name : {lnav, weather, page, cdu}) {
+        assert(cmds[name].pressed == 1 && cmds[name].released == 1);
+        assert(otherCommands[name].pressed == 0);
+    }
+    assert(!otherCommands[up].pressed && !otherCommands[down].pressed);
+    officer.control(t);
+    step(4);
+    captain.control(t);
+    step(6);
+    assert(officer.flying() && !captain.flying());
+    otherData[wheel].v = -30;
+    otherData[pitch].v = 14;
+    otherData[roll].v = -.5;
+    step(14);
+    assert(std::abs(data[wheel].v + 30) < .01 && std::abs(data[pitch].v - 14) < .01);
+    assert(data[roll].v == -.5);
+    captain.takeControl(t);
+    otherData[wheel].v = 80;
+    otherData[roll].v = 1;
+    data[wheel].v = 4;
+    data[roll].v = .25;
+    step(10);
+    assert(data[wheel].v == 4 && data[roll].v == .25 && captain.flying() && !officer.flying());
+    assert(std::abs(otherData[wheel].v - 4) < .01 && otherData[roll].v == .25);
+    // One-way ground loading, in-flight drift only, missing write support,
+    // refused assignments, per-station distribution and real readback.
+    data[ground].v = otherData[ground].v = 0;
+    data[Simulator::payloadPath].v = 34000;
+    data[Simulator::tankPath].vec[0] = 22000;
+    step(36);
+    assert(otherData[Simulator::payloadPath].v == 30000 && otherData[Simulator::tankPath].vec[0] == 18000);
+    data[Simulator::payloadPath].v = 30000;
+    data[Simulator::tankPath].vec[0] = 17992;
+    step(36);
+    assert(otherData[Simulator::tankPath].vec[0] == 17992);
+    data[ground].v = otherData[ground].v = 1;
+    data[Simulator::tankPath].vec[0] = 40000;
+    step(36);
+    assert(otherData[Simulator::tankPath].vec[0] == 17992 && right.loadCandidate == "CHECK LOAD LIMITS");
+    data[Simulator::tankPath].vec[0] = 18500;
+    right.ref(Simulator::tankPath).writable = false;
+    step(36);
+    assert(otherData[Simulator::tankPath].vec[0] == 17992 && right.loadCandidate == "TANK FUEL READ ONLY");
+    right.ref(Simulator::tankPath).writable = true;
+    step(36);
+    assert(otherData[Simulator::tankPath].vec[0] == 18500);
+    left.limits.stations = right.limits.stations = {18000, 26000};
+    data[Simulator::stationPath].vec = {9000, 21000};
+    step(36);
+    assert(otherData[Simulator::stationPath].vec == data[Simulator::stationPath].vec);
+    step(34);
+    assert(!right.rejected && right.loadCandidate.empty());
+    // Simulate a provider that accepts a setter but restores its own values.
+    data[Simulator::stationPath].vec = {10000, 20000};
+    for (int i = 0; i < 100; i++) {
+        otherData[Simulator::stationPath].vec = {9000, 21000};
+        step(1);
+    }
+    assert(right.rejected == 2 && right.loadProblem == "FF LOAD WRITE REJECTED");
+    assert(otherData[Simulator::stationPath].vec[0] == 9000);
+    std::cout << "Load tests: CG, payload, tanks, gross, stations, limits, flight lock and readback passed\n";
+    captain.stop();
+    left.clear();
+    swapSeat();
+    officer.stop();
+    right.clear();
+    swapSeat();
+    assert(registered == 0);
+    std::cout << "Twin mock cockpits: FO mouse to CAPT MCP, EFIS, MFD, CDU and lights, Yoke handoff and "
+                 "takeover passed\n";
+}
 int main() {
     std::filesystem::create_directories(".build/fixture");
     std::ofstream(".build/fixture/version-777.txt") << "020613";
@@ -223,8 +423,45 @@ int main() {
     for (char ch : string("100.64.1.5"))
         key(a->win, ch, xplm_DownFlag, 0, nullptr, 0);
     assert(a->ip == "100.64.1.5");
+    for (auto path : columnPaths)
+        data[string("1-sim/ckpt/") + path + "/anim"].v = 0;
+    for (auto path : dialPaths)
+        data[string("sim/cockpit2/autopilot/") + path].v = 0;
+    for (auto path : knobBases)
+        data[string("1-sim/ckpt/mcp") + path + "Rotary/anim"].v = 0;
+    for (auto path : lampNames)
+        data[string("1-sim/ckpt/lamps/mcp") + path].v = 0;
+    for (auto path : systemLamps)
+        data[string("1-sim/ckpt/lamps/") + path].v = 0;
+    data["1-sim/output/mcp/ok"].v = 1;
+    data["sim/cockpit2/autopilot/altitude_dial_ft"].v = 10000;
+    data["1-sim/ckpt/lamps/mcpLNAV"].v = .8;
+    data["1-sim/ckpt/lamps/batteryOFF"].v = 1;
+    data["1-sim/ckpt/beaconLightSwitch/anim"].v = 0;
+    data.erase("1-sim/ckpt/beaconLightSwitch/stat");
+    cmds["1-sim/command/beaconLightSwitch_button"] = {};
+    data["1-sim/cduR/ok"].v = 1;
+    data["1-sim/cduR/display/numOfLines"].v = 3;
+    data["1-sim/cduR/display/numOfSymbolsInLine"].v = 4;
+    auto &display = data["1-sim/cduR/display/symbols"];
+    display.type = xplmType_Data;
+    display.bytes = "LEGS1234WXYZ";
+    CduReader reader;
+    reader.bind('R');
+    auto before = reader.read();
+    display.bytes = "LEGS9876WXYZ";
+    assert(before.compare(reader.read()).empty());
+    display.bytes = "LEGS9876ABCD";
+    assert(before.compare(reader.read()) == "SCRATCHPAD");
+    display.bytes = "RTE 9876ABCD";
+    assert(before.compare(reader.read()) == "PAGE");
+    display.bytes = "RTE ";
+    assert(!reader.read().scratch);
+    display.bytes = "LEGS1234WXYZ";
+    data["1-sim/ckpt/parkbrake/anim"].v = 1;
+    cmds["1-sim/command/parkbrake_trigger"] = {};
     auto caps = a->sim.bind();
-    assert(registered == 3 + int(a->s.buttons.size()));
+    assert(registered == 5 + int(a->s.buttons.size()));
     auto &s = a->s;
     s.common = caps;
     s.regs.resize(s.specs.size());
@@ -234,12 +471,79 @@ int main() {
     s.pilot = a->sim.readPilot();
     assert(s.pilot.mode == 2 && s.pilot.call == "DAL456A");
     s.motion = a->sim.sample();
+    assert(s.motion.deck.lamps[0] == 1 && s.motion.deck.windows[0] == 1 && s.motion.columns.mask == 63);
+    assert(s.motion.systems.lamps & 1);
+    assert(s.motion.systems.cdu[1].title == before.title);
+    s.set(10, 1);
+    assert(cmds["1-sim/command/parkbrake_trigger"].pressed == 0);
+    s.set(10, 0);
+    assert(cmds["1-sim/command/parkbrake_trigger"].pressed == 1);
+    menu(nullptr, reinterpret_cast<void *>(8));
+    assert(mockReport.find("VISUAL R/W") != string::npos);
+    assert(mockReport.find("TOGGLE [common] beaconLightSwitch") != string::npos);
+    unsigned beacon = 0;
+    for (unsigned i = 0; i < s.specs.size(); i++)
+        if (s.specs[i].label == "beaconLightSwitch")
+            beacon = i;
+    s.set(beacon, 1);
+    assert(cmds["1-sim/command/beaconLightSwitch_button"].pressed == 1);
+    data["1-sim/ckpt/beaconLightSwitch/anim"].v = 1;
+    s.set(beacon, 1);
+    assert(cmds["1-sim/command/beaconLightSwitch_button"].pressed == 1);
     s.other = s.motion;
     s.other.lat = .0001;
     s.other.thrust = {.3f, .4f};
     a->sim.t = now();
     a->sim.follow();
     assert(data[a->sim.pos + "local_z"].v == -10 && data[a->sim.throttle].vec[1] == .4f);
+    auto &sim = a->sim;
+    s.host = true;
+    s.pf.fo = true;
+    s.other.columns.value = {16, -25, 16, 16, -25, 16};
+    visual.callbackFunc(0, 0, 0, nullptr);
+    assert(data["1-sim/ckpt/rightYokeRoll/anim"].v == -25);
+    assert(data["1-sim/ckpt/leftYokePitch/anim"].v == 16);
+    s.other.columns.value[4] = 54;
+    sim.afterFlightModel(now() + .03);
+    auto filtered = data["1-sim/ckpt/rightYokeRoll/anim"].v;
+    assert(filtered > -25 && filtered < 54);
+    sim.columns[4].writable = false;
+    sim.afterFlightModel(now() + .06);
+    assert(data["1-sim/ckpt/rightYokeRoll/anim"].v == filtered);
+    sim.columns[4].writable = true;
+    s.takeControl(now());
+    s.other.columns.value[4] = -70;
+    sim.afterFlightModel(now() + .07);
+    assert(data["1-sim/ckpt/rightYokeRoll/anim"].v == filtered);
+    s.host = false;
+    s.pf = {};
+    sim.afterFlightModel(now() + 1.5);
+    assert(data["1-sim/ckpt/rightYokeRoll/anim"].v == filtered);
+    sim.observeMcp();
+    data["1-sim/ckpt/mcpAltRotary/anim"].v = 20;
+    data["sim/cockpit2/autopilot/altitude_dial_ft"].v = 11000;
+    sim.t += .03;
+    s.motion = sim.sample();
+    sim.observeMcp();
+    assert(s.motion.deck.moves[1].target == 11000 && s.motion.deck.moves[1].stamp == 2);
+    s.other.dials[1] = 11500;
+    s.other.deck.moves[1] = {3, 11500, false};
+    sim.observeMcp();
+    sim.t += .04;
+    sim.observeMcp();
+    assert(cmds["1-sim/command/mcpAltRotary_rotary+"].pressed == 1);
+    data["sim/cockpit2/autopilot/altitude_dial_ft"].v = 11500;
+    sim.t += .07;
+    s.motion = sim.sample();
+    sim.observeMcp();
+    assert(!sim.knobs[1].pending && !s.motion.deck.moves[1].stamp);
+    s.press(2, 0);
+    assert(sim.hooks[2].remoteHeld);
+    sim.t += .11;
+    sim.observe();
+    assert(!sim.hooks[2].remoteHeld && s.events.empty());
+    s.clock.last = now();
+    sim.t = now();
     auto &h = a->sim.hooks.at(0);
     XPLMCommandOnce(h.cmd);
     assert(s.events.size() == 2);
@@ -252,7 +556,7 @@ int main() {
     data[s.buttons[1].button].v = 1;
     a->sim.observe();
     assert(s.events.size() == 1 && s.events[0].phase == 0);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         a->page = i;
         a->draw();
     }
@@ -280,8 +584,21 @@ int main() {
     assert(xp.released == 1 && !a->sim.xpKeyed);
     XPLMCommandBegin(a->keys[1]);
     assert(xp.pressed == 2 && xp.released == 1);
+    XPLMCommandOnce(a->keys[4]);
+    assert(!s.active && xp.pressed == xp.released && !a->sim.xpKeyed && registered == 5);
+    assert(!a->sim.following && a->sim.hooks.empty());
+    XPLMCommandEnd(a->keys[1]);
+    s.common = a->sim.bind();
+    s.active = true;
+    s.host = true;
+    s.clock.last = now();
+    s.regs.resize(s.specs.size());
+    s.pilot = {1, "DAL456"};
+    s.otherPilot = {2, "DAL456A"};
+    XPLMCommandBegin(a->keys[1]);
+    assert(a->sim.xpKeyed);
     XPluginReceiveMessage(XPLM_PLUGIN_XPLANE, XPLM_MSG_PLANE_UNLOADED, nullptr);
-    assert(!s.active && registered == 3);
+    assert(!s.active && registered == 5);
     assert(xp.pressed == xp.released && !a->sim.xpKeyed);
     XPLMCommandEnd(a->keys[1]);
     for (auto &c : cmds)
@@ -289,5 +606,7 @@ int main() {
     XPluginDisable();
     XPluginStop();
     assert(windowCount == 0 && loops == 0 && registered == 0);
+    twinCockpits();
+    std::cout << "3D knob, button duration, bounded Yoke writes, switch feedback and MCP lamp check passed\n";
     std::cout << "Mock XPLM: startup, panel, callback suppression, motion, pilot mode and cleanup passed\n";
 }

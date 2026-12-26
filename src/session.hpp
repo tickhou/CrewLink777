@@ -26,7 +26,20 @@ inline string valueLabel(const Datum &d, float v) {
         snprintf(buf, sizeof buf, "%s %g", d.label.c_str(), double(v));
     return buf;
 }
+// Keep main-thread work bounded even when a paired peer misbehaves.
+struct InputLimit {
+    double last = -1, changes = 384, buttons = 128, frames = 48;
+    void consume(double t, unsigned values, unsigned actions) {
+        double dt = last < 0 ? 0 : std::clamp(t - last, 0., 1.);
+        last = t;
+        changes = std::min(384., changes + dt * 480) - values;
+        buttons = std::min(128., buttons + dt * 180) - actions;
+        frames = std::min(48., frames + dt * 60) - 1;
+        check(changes >= 0 && buttons >= 0 && frames >= 0, "Input rate exceeded. Local control");
+    }
+};
 struct Session {
+    InputLimit limit;
     Link wire;
     Identity me, peer;
     bool host = false, helloSent = false, helloSeen = false, active = false;
@@ -68,6 +81,7 @@ struct Session {
         wire.stop();
         active = helloSent = helloSeen = requestFO = requestReturn = false;
         clock = {};
+        limit = {};
         pf = {};
         acknowledged = 0;
         peer = {};
@@ -121,7 +135,7 @@ struct Session {
         events.push_back({i, phase});
     }
     void local(unsigned i, float value, double t) {
-        if (!helloSeen || !allowed(i) || i >= specs.size())
+        if (!helloSeen || !allowed(i) || i >= specs.size() || motion.paused || other.paused)
             return;
         auto &reg = regs[i];
         const auto &d = specs[i];
@@ -187,6 +201,7 @@ struct Session {
             check(r.u16() == availability.size(), "Different plugin builds");
             common = r.bytes(availability.size());
             r.end();
+            check(common.find_first_not_of(Bytes("\0\1", 2)) == string::npos, "Invalid control mask");
             for (size_t i = 0; i < common.size(); i++)
                 common[i] = (common[i] == 1 && availability[i] == 1);
             // Prefer the actual FF lever when both builds export it.
@@ -194,6 +209,20 @@ struct Session {
                 common[8] = 0;
             if (common[7])
                 common[9] = 0;
+            auto prefer = [&](const string &primary, const string &secondary) {
+                bool present = false;
+                for (unsigned i = 0; i < specs.size(); ++i)
+                    if (specs[i].label == primary && common[i])
+                        present = true;
+                if (present)
+                    for (unsigned i = 0; i < specs.size(); ++i)
+                        if (specs[i].label == secondary)
+                            common[i] = 0;
+            };
+            prefer("foHsiModeSwitch", "FO MAP MODE");
+            prefer("foHsiRangeSwitch", "FO MAP RANGE");
+            prefer("cptHsiModeSwitch", "CAPT MAP MODE");
+            prefer("cptHsiRangeSwitch", "CAPT MAP RANGE");
             unsigned fallback = unsigned(specs.size()) - 5;
             for (string primary : {"beaconLightSwitch", "navLightSwitch", "strobeLightSwitch",
                                    "taxiLightSwitch", "passSignsSeatbeltsSwitch"}) {
@@ -212,6 +241,8 @@ struct Session {
         auto speech = RadioFrame::read(r);
         auto p = Pilot::read(r);
         auto m = Motion::read(r);
+        for (const auto &move : m.deck.moves)
+            check(!move.stamp || move.stamp % 2 == unsigned(!host), "Invalid selector owner");
         auto n = r.u16();
         check(n <= 256);
         std::vector<Change> updates;
@@ -232,7 +263,12 @@ struct Session {
         }
         r.end();
         check((host ? p : pilot).mode != 1, "FO must disconnect xPilot Pilot mode");
+        limit.consume(t, unsigned(updates.size()), unsigned(inputs.size()));
         motion.checkDistance(m, !active);
+        if (!active)
+            check(!motion.paused && !m.paused, "Unpause before pairing");
+        if (motion.paused || m.paused)
+            check(inputs.empty() && updates.empty(), "Input while paused. Re-pair while parked");
         clock.sample(t, sent, echo);
         if (active && clock.fresh(t)) {
             const char *labels[] = {"HDG", "ALT", "SPD", "V/S"};
@@ -312,13 +348,14 @@ struct Session {
             return;
         try {
             radio.tick(host, live(t), t);
+            if (!live(t) && active) {
+                check(events.empty() && edits.empty(), "Control queue suspended. Local control");
+                requestFO = requestReturn = false;
+            }
             if (active) {
                 check(t - clock.last < 1.4, "Link timeout. Local control");
-                if (!clock.fresh(t)) {
-                    if (release)
-                        release();
-                    check(events.empty() && edits.empty(), "Delayed controls. Local control");
-                }
+                if (!clock.fresh(t) && release)
+                    release();
             }
             wire.poll(t, [&](Reader &r) { receive(r, t); });
             if (!wire.paired())
