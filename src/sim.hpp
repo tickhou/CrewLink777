@@ -8,6 +8,7 @@
 #include <XPLMPlanes.h>
 #include <XPLMDataAccess.h>
 #include <XPLMMenus.h>
+#include "ff_binding.hpp"
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -18,6 +19,21 @@ struct Ref {
     XPLMDataRef h = nullptr;
     int type = 0;
     bool writable = false;
+    int element = -1;
+    // An optional index comes exclusively from the compiled local profile.
+    static Ref input(const string &path) {
+        if (path.size() < 4 || path.back() != ']')
+            return Ref(path);
+        auto pos = path.size() - 3;
+        if (path[pos] != '[' || path[pos + 1] < '0' || path[pos + 1] > '9')
+            return {};
+        Ref ref(path.substr(0, pos));
+        ref.element = path[pos + 1] - '0';
+        float test = 0;
+        if (!(ref.type & xplmType_FloatArray) || XPLMGetDatavf(ref.h, &test, ref.element, 1) != 1)
+            return {};
+        return ref;
+    }
     Ref() = default;
     explicit Ref(const string &name) {
         h = XPLMFindDataRef(name.c_str());
@@ -26,8 +42,12 @@ struct Ref {
             writable = XPLMCanWriteDataRef(h);
         }
     }
-    bool scalar() const { return type & (xplmType_Int | xplmType_Float | xplmType_Double); }
+    bool scalar() const { return element >= 0 || type & (xplmType_Int | xplmType_Float | xplmType_Double); }
     double get() const {
+        if (element >= 0) {
+            float value = 0;
+            return XPLMGetDatavf(h, &value, element, 1) == 1 ? value : double(NAN);
+        }
         if (type & xplmType_Double)
             return XPLMGetDatad(h);
         if (type & xplmType_Float)
@@ -39,6 +59,11 @@ struct Ref {
     void set(double v) const {
         if (!writable)
             return;
+        if (element >= 0) {
+            float value = float(v);
+            XPLMSetDatavf(h, &value, element, 1);
+            return;
+        }
         if (type & xplmType_Double)
             XPLMSetDatad(h, v);
         else if (type & xplmType_Float)
@@ -67,14 +92,18 @@ inline Identity aircraft() {
     XPLMGetVersions(&version, &sdk, &id);
     check(version >= 11500, "Requires XP 11.50+");
     string author = Ref("sim/aircraft/view/acf_author").text();
-    check(author.find("FlightFactor") != string::npos, "Select FlightFactor 777 v2");
+    const string model = Ref("sim/aircraft/view/acf_ICAO").text();
     char file[512]{}, path[4096]{};
     XPLMGetNthAircraftModel(0, file, path);
-    auto folder = std::filesystem::u8path(path).parent_path();
+    const auto acf = std::filesystem::u8path(path);
+    if (author.find("FlightFactor") == string::npos)
+        return identifyOther(acf, model, author, version / 1000);
+    auto folder = acf.parent_path();
+    check(model == "B772" || model == "B77W", "Unsupported FlightFactor aircraft");
     std::ifstream ver(folder / "version-777.txt");
     string build;
     ver >> build;
-    Identity out{Ref("sim/aircraft/view/acf_ICAO").text(), build, version / 1000};
+    Identity out{model, build, version / 1000};
     out.validate();
     check(Ref("1-sim/ckpt/flapLever/stat").h || XPLMFindCommand("1-sim/command/cduRlegsButton_button"),
           "Wait for FF777 systems to finish loading");
@@ -83,20 +112,29 @@ inline Identity aircraft() {
 struct SwitchBinding {
     Ref ref;
     XPLMCommandRef toggle = nullptr;
-    bool available() const { return (ref.scalar() && ref.writable) || toggle; }
+    FFDetents detents{};
+    bool available() const { return (ref.scalar() && ref.writable) || toggle || detents.available(); }
 };
-inline SwitchBinding switchBinding(const Datum &spec) {
-    if (spec.label == "PARK BRAKE") {
+inline SwitchBinding switchBinding(const Datum &spec, bool ff = true) {
+    if (ff && spec.label == "PARK BRAKE") {
         auto trigger = XPLMFindCommand("1-sim/command/parkbrake_trigger");
         Ref handle("1-sim/ckpt/parkbrake/anim");
         if (trigger && handle.scalar())
             return {handle, trigger};
     }
-    Ref direct(spec.path);
+    Ref direct = Ref::input(spec.path);
     if ((!direct.scalar() || !direct.writable) && !spec.alternate.empty())
-        direct = Ref(spec.alternate);
+        direct = Ref::input(spec.alternate);
     if (direct.scalar() && direct.writable)
         return {direct};
+    if (!ff)
+        return {};
+    auto d = FFDetents::discover(spec);
+    if (d.available()) {
+        Ref anim("1-sim/ckpt/" + spec.label + "/anim");
+        if (anim.scalar())
+            return {anim, nullptr, d};
+    }
     // Only exact two-position values can use the toggle fallback. Never
     // toggle a guarded control, or infer a position between detents.
     for (auto base : {"beaconLightSwitch",
@@ -115,6 +153,7 @@ inline SwitchBinding switchBinding(const Datum &spec) {
                       "mcpAtSwitchL",
                       "mcpAtSwitchR",
                       "mcpAltModeSwitch",
+                      "mcpApDiscSwitch",
                       "fuelLeftAftPumpSwitch",
                       "fuelLeftFwdPumpSwitch",
                       "fuelRightAftPumpSwitch",
@@ -199,11 +238,14 @@ struct Simulator {
     std::map<string, Ref> refs;
     std::vector<Ref> values;
     std::vector<XPLMCommandRef> toggle;
+    std::vector<FFDetents> detents;
     std::array<Ref, std::size(systemLamps)> systemRefs{};
     std::array<CduReader, 3> cdu{};
     std::array<CduCheck, 3> lastCdu{};
     std::array<CduCheck, 3> priorCdu{};
     uint8_t prompt(unsigned id, bool animation = false) const {
+        if (!link.profile.ff())
+            return 0;
         int slot = cduSlot(link.buttons.at(id).label);
         if (slot < 0)
             return 0;
@@ -215,7 +257,8 @@ struct Simulator {
     string systemDifference;
     double systemSince = 0;
     std::array<Rotary, 4> knobs{};
-    std::array<Ref, 4> angles{}, dialRefs{};
+    static constexpr const char *ffDials[]{"hdg", "alt", "spd", "vs"};
+    std::array<Ref, 4> angles{}, dialRefs{}, nativeDials{};
     std::array<Ref, 11> lamps{};
     std::array<Ref, 10> modes{};
     std::array<Ref, 3> windows{};
@@ -232,6 +275,20 @@ struct Simulator {
         Ref anim;
         bool pushed = false, remoteHeld = false, localHeld = false;
         double ignore = 0, heldSince = 0, pulseEnd = 0;
+        // A local indication only. Never replay a click on missing feedback.
+        double watchUntil = 0;
+        unsigned observed = 0, unconfirmed = 0;
+        void samplePress(double time, double value) {
+            if (!watchUntil)
+                return;
+            if (time > watchUntil || localHeld) {
+                unconfirmed++;
+                watchUntil = 0;
+            } else if (value > .12) {
+                observed++;
+                watchUntil = 0;
+            }
+        }
     };
     std::vector<Hook> hooks;
     bool replaying = false, overflow = false, following = false;
@@ -252,7 +309,13 @@ struct Simulator {
         };
         link.set = [this](unsigned i, float v) {
             auto actual = values[i].get();
-            if (toggle[i]) {
+            if (detents[i].available()) {
+                if (auto cmd = detents[i].target(actual, v)) {
+                    replaying = true;
+                    XPLMCommandOnce(cmd);
+                    replaying = false;
+                }
+            } else if (toggle[i]) {
                 if ((actual == 0 || actual == 1) && (v == 0 || v == 1) && actual != v) {
                     replaying = true;
                     XPLMCommandOnce(toggle[i]);
@@ -272,19 +335,26 @@ struct Simulator {
             return false;
         };
         link.press = [this](unsigned i, unsigned phase) {
-            if (isRotary(i))
+            if (link.profile.ff() && isRotary(i))
                 knobs[(i - rotaryStart) / 2].remote(t);
-            if (i < rotaryStart) {
+            auto &h = hooks.at(i);
+            if (link.profile.ff() && (i < rotaryStart || h.anim.scalar())) {
                 // Stretch a short mouse edge across rendered frames. Do not
                 // repeat mode toggles in response to a delayed indication.
-                auto &h = hooks.at(i);
                 if (phase == 2) {
                     if (h.remoteHeld)
                         h.pulseEnd = std::max(t, h.heldSince + .095);
                 } else {
                     if (h.remoteHeld)
                         apply(i, 2);
+                    if (h.anim.scalar() && !h.localHeld && h.anim.get() <= .035) {
+                        if (h.watchUntil)
+                            h.unconfirmed++;
+                        h.watchUntil = t + .45;
+                    }
                     apply(i, 1);
+                    if (h.watchUntil)
+                        h.samplePress(t, h.anim.get());
                     h.pulseEnd = phase == 0 ? t + .095 : 0;
                 }
             } else
@@ -306,7 +376,7 @@ struct Simulator {
         try {
             auto time = now();
             if (phase == xplm_CommandBegin && !h.localHeld) {
-                if (isRotary(h.id))
+                if (self.link.profile.ff() && isRotary(h.id))
                     self.knobs[(h.id - rotaryStart) / 2].localKey(time);
                 h.ignore = time + .22;
                 h.localHeld = true;
@@ -342,11 +412,13 @@ struct Simulator {
     }
     void release() {
         replaying = true;
-        for (auto &h : hooks)
+        for (auto &h : hooks) {
+            h.watchUntil = h.pulseEnd = 0;
             if (h.remoteHeld) {
                 h.remoteHeld = false;
                 XPLMCommandEnd(h.cmd);
             }
+        }
         replaying = false;
         following = false;
         rendered = {};
@@ -370,38 +442,60 @@ struct Simulator {
         refs.clear();
         values.clear();
         toggle.clear();
+        detents.clear();
+        cdu = {};
+        angles = {};
+        nativeDials = {};
+        columns = {};
+        lamps = {};
+        windows = {};
+        systemRefs = {};
         nextPilot = prev = 0;
         overflow = false;
     }
-    Bytes bind() {
+    Bytes bind(const Identity &id) {
+        check(!link.wire.open(), "Disconnect before changing aircraft");
         clear();
+        link.selectProfile(id);
+        return bind();
+    }
+    Bytes bind() {
+        check(!link.wire.open(), "Already connected");
+        clear();
+        bool ff = link.profile.ff();
         warning.clear();
         missed = 0;
         Bytes caps;
         for (const auto &spec : link.specs) {
-            auto entry = switchBinding(spec);
+            auto entry = switchBinding(spec, ff);
+            detents.push_back(entry.detents);
             values.push_back(entry.ref);
             toggle.push_back(entry.toggle);
             caps += char(entry.available());
         }
         priorCdu = {};
         lastCdu = {};
-        for (unsigned i = 0; i < cdu.size(); i++)
-            cdu[i].bind("LRC"[i]);
-        for (unsigned i = 0; i < systemRefs.size(); i++)
-            systemRefs[i] = Ref(string("1-sim/ckpt/lamps/") + systemLamps[i]);
-        for (unsigned i = 0; i < columns.size(); i++)
-            columns[i] = Ref(string("1-sim/ckpt/") + columnPaths[i] + "/anim");
-        for (int i = 0; i < 4; i++) {
-            angles[i] = Ref(string("1-sim/ckpt/mcp") + knobBases[i] + "Rotary/anim");
-            dialRefs[i] = Ref(string("sim/cockpit2/autopilot/") + dialPaths[i]);
+        if (ff) {
+            for (unsigned i = 0; i < cdu.size(); i++)
+                cdu[i].bind("LRC"[i]);
+            for (unsigned i = 0; i < systemRefs.size(); i++)
+                systemRefs[i] = Ref(string("1-sim/ckpt/lamps/") + systemLamps[i]);
+            for (unsigned i = 0; i < columns.size(); i++)
+                columns[i] = Ref(string("1-sim/ckpt/") + columnPaths[i] + "/anim");
+            for (int i = 0; i < 4; i++) {
+                angles[i] = Ref(string("1-sim/ckpt/mcp") + knobBases[i] + "Rotary/anim");
+                nativeDials[i] = Ref(string("1-sim/output/mcp/") + ffDials[i]);
+            }
+            for (unsigned i = 0; i < lamps.size(); i++)
+                lamps[i] = Ref(string("1-sim/ckpt/lamps/mcp") + lampNames[i]);
+
+            for (unsigned i = 0; i < windows.size(); i++)
+                windows[i] = Ref(string("1-sim/output/mcp/") + windowNames[i]);
         }
-        for (unsigned i = 0; i < lamps.size(); i++)
-            lamps[i] = Ref(string("1-sim/ckpt/lamps/mcp") + lampNames[i]);
+        for (int i = 0; i < 4; i++)
+            dialRefs[i] = Ref(string("sim/cockpit2/autopilot/") + dialPaths[i]);
         for (unsigned i = 0; i < modes.size(); i++)
             modes[i] = Ref(string("sim/cockpit2/autopilot/") + modePaths[i]);
-        for (unsigned i = 0; i < windows.size(); i++)
-            windows[i] = Ref(string("1-sim/output/mcp/") + windowNames[i]);
         hooks.resize(link.buttons.size());
         for (unsigned i = 0; i < hooks.size(); i++) {
             auto &h = hooks[i];
@@ -472,6 +566,8 @@ struct Simulator {
         loadSince = 0;
         rejected = 0;
         verifying = false;
+        if (!link.profile.ff())
+            return;
         // Conservative plugin limits in kg, independent of the peer. Never
         // change aircraft definition, empty mass, tank geometry or limits.
         Slots ratios{};
@@ -585,7 +681,7 @@ struct Simulator {
         return mismatch;
     }
     void balance() {
-        if (!link.live(t) || t < nextLoad)
+        if (!link.profile.ff() || !link.live(t) || t < nextLoad)
             return;
         nextLoad = t + 1;
         string reason = matchLoad();
@@ -622,7 +718,11 @@ struct Simulator {
         m.alt = ref(pos + "elevation").get();
         m.mass = float(ref("sim/flightmodel/weight/m_total").get());
         ref(pos + "q").array(m.q);
-        ref(throttle).array(m.thrust);
+        auto &power = ref(throttle);
+        const int count = link.profile.engineCount();
+        check((power.type & xplmType_FloatArray) &&
+                  XPLMGetDatavf(power.h, m.thrust.data(), 0, count) == count,
+              "Missing throttle array");
         for (auto &x : m.thrust)
             x = std::clamp(x, -1.f, 1.5f);
         auto unit = [this](const string &s, float min = -1.f) {
@@ -655,6 +755,17 @@ struct Simulator {
             m.deck.lamps[i] = readStatus(lamps[i], true);
         for (unsigned i = 0; i < modes.size(); i++)
             m.deck.modes[i] = readStatus(modes[i], false);
+        // A native numeric indication can supersede X-Plane's generic
+        // selector. Display strings, out-of-unit values and NaNs never drive a knob.
+        for (int i = 0; i < 4; ++i) {
+            if (!nativeDials[i].scalar())
+                continue;
+            float v = float(nativeDials[i].get());
+            if (validDial(i, v, m.deck.mach())) {
+                m.dials[i] = v;
+                m.deck.dials |= uint8_t(1 << i);
+            }
+        }
         for (unsigned i = 0; i < windows.size(); i++)
             m.deck.windows[i] = readStatus(windows[i], true);
         for (unsigned i = 0; i < systemRefs.size(); i++) {
@@ -675,38 +786,52 @@ struct Simulator {
             m.systems.fuel = float(kg);
         auto &engines = ref("sim/flightmodel/engine/ENGN_N1_");
         std::array<float, 2> n1{};
-        if ((engines.type & xplmType_FloatArray) && XPLMGetDatavf(engines.h, n1.data(), 0, 2) == 2) {
-            for (int i = 0; i < 2; i++)
+        if ((engines.type & xplmType_FloatArray) && XPLMGetDatavf(engines.h, n1.data(), 0, count) == count) {
+            for (int i = 0; i < count; i++)
                 if (n1[i] >= 0 && n1[i] <= 200)
                     m.systems.n1[i] = n1[i];
         }
-        readLoad(m);
+        if (link.profile.ff())
+            readLoad(m);
         m.trim = unit("elevator_trim");
         return m;
     }
     string report() {
         auto plane = aircraft();
+        if (!link.wire.open() && !link.active)
+            link.selectProfile(plane);
+        else
+            link.me.compatible(plane);
         std::ostringstream out;
-        out << "CrewLink 777 0.3.0-alpha.1 / " << plane.model << " XP" << plane.xp << " FF " << plane.version
-            << "\n"
+        out << "CrewLink 777 0.4.0-alpha.1 / " << plane.model << " XP" << plane.xp << " build "
+            << plane.version << "\n"
             << "Interface discovery only. Not a test of aircraft response.\n";
         auto shared = [&](unsigned i) {
             return link.active ? (link.allowed(i) ? " [common]" : " [not paired or superseded]") : "";
         };
+        if (link.active)
+            out << "Paired inputs: " << std::count(link.common.begin(), link.common.end(), char(1))
+                << ". Press samples measure local animation only.\n";
         for (unsigned i = 0; i < link.specs.size(); i++) {
             auto &f = link.specs[i];
-            auto b = switchBinding(f);
-            out << (b.toggle        ? "TOGGLE"
-                    : b.available() ? "VALUE"
-                                    : "MISSING")
-                << shared(i) << " " << f.label << "\n";
+            auto b = switchBinding(f, plane.ff());
+            out << (b.detents.available() ? "SET_N"
+                    : b.toggle            ? "TOGGLE"
+                    : b.available()       ? "VALUE"
+                                          : "MISSING")
+                << shared(i) << " " << f.label << " / " << f.path << "\n";
         }
         for (unsigned i = 0; i < link.buttons.size(); i++) {
             auto &b = link.buttons[i];
             bool cmd = XPLMFindCommand(b.path.c_str());
             bool anim = !b.button.empty() && Ref(b.button).scalar();
             out << (cmd ? (anim ? "COMMAND + ANIMATION" : "COMMAND") : "MISSING") << shared(link.key(i))
-                << " " << b.label << "\n";
+                << " " << b.label << " / " << b.path;
+            if (link.active && anim && i < hooks.size()) {
+                const auto &h = hooks[i];
+                out << " / press samples " << h.observed << " / unconfirmed " << h.unconfirmed;
+            }
+            out << "\n";
         }
         auto sensor = [&](const string &name, bool visual = false) {
             Ref r(name);
@@ -715,36 +840,42 @@ struct Simulator {
                                                                                               : "SENSOR")
                 << " " << name << "\n";
         };
-        for (auto p : {emptyPath, payloadPath, cgPath, percentPath, "sim/flightmodel/weight/m_total",
-                       "sim/flightmodel/weight/m_fuel_total"})
+        for (auto p : {"sim/flightmodel/weight/m_total", "sim/flightmodel/weight/m_fuel_total"})
             sensor(p);
-        for (auto p : {stationPath, tankPath}) {
-            Ref r(p);
-            out << (!(r.type & xplmType_FloatArray) ? "MISSING"
-                    : r.writable                    ? "LOAD ARRAY R/W"
-                                                    : "SENSOR")
-                << " " << p << "\n";
-        }
-        for (auto p : columnPaths)
-            sensor(string("1-sim/ckpt/") + p + "/anim", true);
-        for (auto n : knobBases)
-            sensor(string("1-sim/ckpt/mcp") + n + "Rotary/anim");
+        if (plane.ff()) {
+            for (auto p : {emptyPath, payloadPath, cgPath, percentPath})
+                sensor(p);
+            for (auto p : {stationPath, tankPath}) {
+                Ref r(p);
+                out << (!(r.type & xplmType_FloatArray) ? "MISSING"
+                        : r.writable                    ? "LOAD ARRAY R/W"
+                                                        : "SENSOR")
+                    << " " << p << "\n";
+            }
+            for (auto p : columnPaths)
+                sensor(string("1-sim/ckpt/") + p + "/anim", true);
+            for (auto n : knobBases)
+                sensor(string("1-sim/ckpt/mcp") + n + "Rotary/anim");
+            for (auto p : ffDials)
+                sensor(string("1-sim/output/mcp/") + p);
+            for (auto p : windowNames)
+                sensor(string("1-sim/output/mcp/") + p);
+            for (auto p : lampNames)
+                sensor(string("1-sim/ckpt/lamps/mcp") + p);
+            for (auto p : systemLamps)
+                sensor(string("1-sim/ckpt/lamps/") + p);
+            for (char unit : string("LRC")) {
+                CduReader r;
+                r.bind(unit);
+                out << ((r.ok.scalar() && r.display()) ? "SENSOR" : "MISSING") << " CDU " << unit
+                    << " page and scratchpad check\n";
+            }
+        } else
+            out << "Gross and fuel comparison only. No automatic load writes.\n";
         for (auto p : dialPaths)
             sensor(string("sim/cockpit2/autopilot/") + p);
         for (auto p : modePaths)
             sensor(string("sim/cockpit2/autopilot/") + p);
-        for (auto p : windowNames)
-            sensor(string("1-sim/output/mcp/") + p);
-        for (auto p : lampNames)
-            sensor(string("1-sim/ckpt/lamps/mcp") + p);
-        for (auto p : systemLamps)
-            sensor(string("1-sim/ckpt/lamps/") + p);
-        for (char unit : string("LRC")) {
-            CduReader r;
-            r.bind(unit);
-            out << ((r.ok.scalar() && r.display()) ? "SENSOR" : "MISSING") << " CDU " << unit
-                << " page and scratchpad check\n";
-        }
         out << "End CrewLink 777 interface report\n";
         return out.str();
     }
@@ -756,33 +887,35 @@ struct Simulator {
         mcpAlert.clear();
         if (live)
             monitor.update(d, p.deck, m.dials, p.dials, t);
-        for (int i = 0; i < 4; i++) {
-            auto &k = knobs[i];
-            const bool mach = i == 2 && d.mach();
-            unsigned plus = rotaryCommand(i, true), minus = rotaryCommand(i, false);
-            bool paired = link.allowed(link.key(plus)) && link.allowed(link.key(minus));
-            bool usable = live && paired && d.available(i) && p.deck.available(i) &&
-                          (i != 2 || d.mach() == p.deck.mach());
-            k.observe(i, link.host, m.dials[i], float(angles[i].get()), angles[i].scalar(), usable, mach, t);
-            // A peer target must be from the same unit and still match the
-            // live selector. Never chase expired intent after a pause.
-            const Turn &move = p.deck.moves[i];
-            bool corresponds = std::abs(dialError(i, move.target, p.dials[i])) <= tolerance(i, mach);
-            k.accept(i, move, link.host, usable && corresponds, mach, t);
-            if (k.pending && std::abs(dialError(i, k.goal.target, p.dials[i])) > tolerance(i, mach))
-                k.stop();
-            d.moves[i] = k.publish(t);
-            if (!paired)
-                continue;
-            if (hooks[plus].remoteHeld || hooks[minus].remoteHeld || hooks[plus].localHeld ||
-                hooks[minus].localHeld)
-                continue;
-            int steps = k.drive(i, m.dials[i], usable, mach, t);
-            for (int n = 0; n < std::abs(steps); n++)
-                apply(steps > 0 ? plus : minus, 0);
-            if (!k.problem.empty() && mcpAlert.empty())
-                mcpAlert = k.problem;
-        }
+        if (link.profile.ff())
+            for (int i = 0; i < 4; i++) {
+                auto &k = knobs[i];
+                const bool mach = i == 2 && d.mach();
+                unsigned plus = rotaryCommand(i, true), minus = rotaryCommand(i, false);
+                bool paired = link.allowed(link.key(plus)) && link.allowed(link.key(minus));
+                bool usable = live && paired && d.available(i) && p.deck.available(i) &&
+                              (i != 2 || d.mach() == p.deck.mach());
+                k.observe(i, link.host, m.dials[i], float(angles[i].get()), angles[i].scalar(), usable, mach,
+                          t);
+                // A peer target must be from the same unit and still match the
+                // live selector. Never chase expired intent after a pause.
+                const Turn &move = p.deck.moves[i];
+                bool corresponds = std::abs(dialError(i, move.target, p.dials[i])) <= tolerance(i, mach);
+                k.accept(i, move, link.host, usable && corresponds, mach, t);
+                if (k.pending && std::abs(dialError(i, k.goal.target, p.dials[i])) > tolerance(i, mach))
+                    k.stop();
+                d.moves[i] = k.publish(t);
+                if (!paired)
+                    continue;
+                if (hooks[plus].remoteHeld || hooks[minus].remoteHeld || hooks[plus].localHeld ||
+                    hooks[minus].localHeld)
+                    continue;
+                int steps = k.drive(i, m.dials[i], usable, mach, t);
+                for (int n = 0; n < std::abs(steps); n++)
+                    apply(steps > 0 ? plus : minus, 0);
+                if (!k.problem.empty() && mcpAlert.empty())
+                    mcpAlert = k.problem;
+            }
         if (!monitor.warning.empty())
             mcpAlert = monitor.warning;
         if (t < warningUntil && !warning.empty() && mcpAlert.empty())
@@ -803,9 +936,19 @@ struct Simulator {
         for (unsigned j = 0; j < values.size(); j++)
             if (link.allowed(j)) {
                 auto v = float(values[j].get());
-                if (toggle[j] && v != 0 && v != 1)
-                    continue;
                 auto &reg = link.regs[j];
+                bool settling =
+                    (toggle[j] && v != 0 && v != 1) || (detents[j].available() && !detents[j].observe(v, t));
+                if (settling || !link.specs[j].valid(v)) {
+                    if (reg.quietUntil > 0 && t > reg.quietUntil + 1) {
+                        warning = "Unconfirmed / " + link.specs[j].label;
+                        warningUntil = t + 5;
+                        missed++;
+                        reg.quietUntil = 0;
+                        reg.initialized = false;
+                    }
+                    continue;
+                }
                 if (reg.quietUntil > t)
                     continue;
                 if (reg.quietUntil > 0) {
@@ -821,11 +964,17 @@ struct Simulator {
             }
         for (auto &h : hooks)
             if (h.cmd) {
-                if (h.remoteHeld && (t - h.heldSince > 5 || (h.pulseEnd > 0 && t >= h.pulseEnd)))
+                const bool groundHold = link.buttons[h.id].groundHold;
+                const bool stopHold = groundHold && (link.flying() || !link.motion.ground ||
+                                                     !link.other.ground || !link.live(t));
+                if (h.remoteHeld && (stopHold || t - h.heldSince > (groundHold ? 45. : 5.) ||
+                                     (h.pulseEnd > 0 && t >= h.pulseEnd)))
                     apply(h.id, 2);
                 if (!h.anim.scalar())
                     continue;
-                bool down = h.anim.get() > (h.pushed ? .035 : .12);
+                double value = h.anim.get();
+                h.samplePress(t, value);
+                bool down = value > (h.pushed ? .035 : .12);
                 if (down && !h.pushed && !h.remoteHeld && !h.localHeld && t > h.ignore)
                     link.command(h.id, 0, t, prompt(h.id, true));
                 h.pushed = down;
@@ -855,7 +1004,7 @@ struct Simulator {
         }
         XPLMSetDatavf(ref(pos + "q").h, m.q.data(), 0, 4);
         if (ref(throttle).writable)
-            XPLMSetDatavf(ref(throttle).h, m.thrust.data(), 0, 2);
+            XPLMSetDatavf(ref(throttle).h, m.thrust.data(), 0, link.profile.engineCount());
         ref(control + "left_brake_ratio").set(m.brakes[0]);
         ref(control + "right_brake_ratio").set(m.brakes[1]);
         ref(control + "elevator_trim").set(m.trim);
@@ -864,6 +1013,10 @@ struct Simulator {
     // Run after physics so local hardware cannot trivially erase the other
     // pilot's column before the cockpit draw. Never override local PF inputs.
     void afterFlightModel(double time) {
+        if (link.live(time))
+            for (auto &h : hooks)
+                if (h.watchUntil)
+                    h.samplePress(time, h.anim.get());
         if (!following || !link.live(time) || link.flying()) {
             rendered = {};
             renderedAt = 0;

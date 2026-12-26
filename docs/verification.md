@@ -1,4 +1,4 @@
-# Verification • 0.3.0-alpha.1
+# Verification • 0.4.0-alpha.1
 
 This is an offline test build. Passing transport and mock tests does not establish actual aircraft compatibility or flight stability.
 
@@ -8,7 +8,7 @@ This is an offline test build. Passing transport and mock tests does not establi
 | Windows x64 PE plugin | Cross-built with Zig, XPLM imports and five exported entry points inspected |
 | Native macOS session tests | Passed with AddressSanitizer and UndefinedBehaviorSanitizer |
 | Windows session tests | Passed via Wine on the same Mac |
-| Model checks | 748 model checks per platform including malformed and truncated packets, motion bounds, version and variant gates, pilot roles and private IP ranges |
+| Model checks | 855 model checks per platform including malformed and truncated packets, motion bounds, version and variant gates, pilot roles and private IP ranges |
 | Loopback | 10,000 simulated ticks per platform after initial sync without spurious repeated writes in the fixture |
 | Longer native loopback | 108,000 active ticks representing 3,672 simulated seconds. 360 cycles of handoff, Captain takeover, priority PTT, radio tuning, button delivery and route digest checks. |
 | Control tests | Wrong code, mismatch before writes, concurrent edits, pilot handoff, immediate cancellation, held events, pause, duplicate visible FO guard, timeout |
@@ -23,10 +23,16 @@ This is an offline test build. Passing transport and mock tests does not establi
 | Native FF datalink controls | Mock 14-line CDU screens accepted matching REQUEST and LOAD and skipped mismatched prompts, different RTE slots and an active route. Live ACARS and actual FF screen encoding pending. |
 | SimBrief export | Two local 1100 files with 21 and 43 points passed read-only parsing. Synthetic multi-record routes tested both host directions, explicit save, identical file reuse, conflicting file refusal, bounds, endpoint and coordinate checks. Real CDU company-route loading is pending. |
 | Emergency disconnect | Disconnect during simulated xPilot TX released the command and callbacks. Aircraft unload tested separately. |
+| FF expanded selector and button tests | 71 selector groups and 195 possible detent targets. Missing and duplicate commands, negative positions, preferred fallbacks, feedback timing and one-press behavior checked. Native MCP numeric fallback and visible LEGS fix mismatch tests passed. |
+| Extra aircraft | 11 simulated XP/profile combinations through two mock registries and TCP. Command callbacks, single-engine throttle, indexed mixture, flap state, yoke authority and no FF-only writes checked. |
+| Aircraft identification | Read-only local scan recognized 9 XP12 and 6 XP11 definitions across Laminar and ToLiss variants. AI, seaplane, 737 mod and wrong simulator variants excluded. Matching counts with shuffled command IDs rejected before writes. |
+| Callsign and logs | Hidden by default, explicit one-sided opt-in and hiding again checked. Local interface report fixture excludes the sample callsign and aircraft path. |
 | Two real FF aircraft, XP11 and XP12 flight behavior | Pending |
 | Physical Windows PC, remote VPN, real VATSIM connection | Pending |
 
-The static profile has 132 value candidates and 378 command candidates. In a local comparison with the two installed FF builds 020607 and 020613, 478 of the 479 unique FF control stems had matching cockpit animation names. The right CDU D key retains command discovery without relying on an animation. This inventory does not count successful FF writes. The XP11 installation lacks three preferred simulator paths. Flaps have a legacy fallback. FO map mode and range may require the FF selectors. Match FF builds before pairing.
+The static FF profile has 168 value candidates and 549 command candidates, including two separate native reverse-idle holds. Of 522 distinct FF cockpit names compared to local aircraft animation references in builds 020607 and 020613, 521 matched XP12 and 520 matched XP11. XP11 lacked the camera-light reference. The right CDU D key retains command discovery without relying on an animation. This inventory does not count successful FF writes. The XP11 installation lacks three preferred simulator paths. Flaps have a legacy fallback. FO map mode and range may require the FF selectors. Match FF builds before pairing.
+
+The selected local FF installations have different builds, so these two installations cannot pair as they stand.
 
 The timing test advances a synthetic clock. It is not a continuous multi-hour flight. The relay delays a reliable TCP stream. It is not an internet packet-loss test. The plugin test uses fake datarefs and command providers. It cannot establish how the current FF build treats each write.
 

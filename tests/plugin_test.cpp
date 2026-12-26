@@ -70,18 +70,18 @@ int XPLMGetDatab(XPLMDataRef r, void *buf, int, int n) {
     memcpy(buf, str.data(), size);
     return int(size);
 }
-int XPLMGetDatavf(XPLMDataRef r, float *to, int, int n) {
-    assert(n <= 9);
-    std::copy_n(get(r).vec.begin(), n, to);
+int XPLMGetDatavf(XPLMDataRef r, float *to, int offset, int n) {
+    assert(offset >= 0 && n + offset <= 9);
+    std::copy_n(get(r).vec.begin() + offset, n, to);
     return n;
 }
 int XPLMGetDatavi(XPLMDataRef, int *out, int, int) {
     *out = 0;
     return 1;
 }
-void XPLMSetDatavf(XPLMDataRef r, float *from, int, int n) {
-    assert(n <= 9);
-    std::copy_n(from, n, get(r).vec.begin());
+void XPLMSetDatavf(XPLMDataRef r, float *from, int offset, int n) {
+    assert(offset >= 0 && n + offset <= 9);
+    std::copy_n(from, n, get(r).vec.begin() + offset);
 }
 void XPLMGetVersions(int *v, int *sdk, XPLMHostApplicationID *) {
     *v = 12040;
@@ -321,6 +321,27 @@ void twinCockpits() {
     };
     step(20);
     assert(captain.live(t) && officer.live(t));
+    const string reverse = "1-sim/comm/thrustReverseHoldRegular1";
+    swapSeat();
+    XPLMCommandBegin(XPLMFindCommand(reverse.c_str()));
+    swapSeat();
+    step(4);
+    assert(!cmds[reverse].pressed);
+    swapSeat();
+    XPLMCommandEnd(XPLMFindCommand(reverse.c_str()));
+    swapSeat();
+    XPLMCommandBegin(XPLMFindCommand(reverse.c_str()));
+    step(4);
+    assert(otherCommands[reverse].pressed == 2 && otherCommands[reverse].released == 1);
+    otherData[ground].v = 0;
+    step(4);
+    assert(otherCommands[reverse].released == 2);
+    XPLMCommandEnd(XPLMFindCommand(reverse.c_str()));
+    otherData[ground].v = 1;
+    step(4);
+    assert(otherCommands[reverse].released == 2);
+    std::cout
+        << "FF idle reverse hold: monitoring input ignored, flying seat accepted, airborne release passed\n";
     assert(otherData[Simulator::tankPath].vec == data[Simulator::tankPath].vec);
     assert(otherData[Simulator::payloadPath].v == 30000);
     assert(std::abs(otherData[Simulator::cgPath].v - .35) < .001);
@@ -433,6 +454,183 @@ void twinCockpits() {
     std::cout << "Twin mock cockpits: FO mouse to CAPT MCP, EFIS, MFD, CDU and lights, Yoke handoff and "
                  "takeover passed\n";
 }
+// Two different registries and a loopback socket. Send a real command
+// callback in each profile, including the indices reserved for FF rotaries.
+void otherCockpits() {
+    int port = 59000 + int(uint8_t(randomBytes(1)[0]));
+    for (int version : {11, 12}) {
+        for (string variant : {"B738", "A333", "A321", "C172S", "C172G", "BE58"}) {
+            if (version == 11 && variant == "A333")
+                continue;
+            data.clear();
+            cmds.clear();
+            Session captain, officer;
+            Simulator left(captain), right(officer);
+            Identity plane{variant.substr(0, 4), variant + "-0123456789ABCDEF", version};
+            const auto actions = aircraftActions(plane);
+            for (const auto &action : actions)
+                cmds[action.path] = {};
+            for (auto axis :
+                 {"local_x", "local_y", "local_z", "local_vx", "local_vy", "local_vz", "P", "Q", "R"})
+                data[left.pos + axis].type = xplmType_Double;
+            data[left.pos + "q"] = {xplmType_FloatArray, 0, "", {1, 0, 0, 0}};
+            data[left.throttle] = {xplmType_FloatArray, 0, "", {.42f, .63f}};
+            data["sim/flightmodel/failures/onground_any"].v = 1;
+            const string flap = left.control + "flap_handle_request_ratio";
+            const string roll = left.control + "yoke_roll_ratio";
+            const string mixture = "sim/cockpit2/engine/actuators/mixture_ratio";
+            data[flap].v = 0;
+            data[roll].v = 0;
+            data[mixture] = {xplmType_FloatArray, 0, "", {.7f, .9f}};
+            // Residual FF registrations should be ignored after an aircraft switch.
+            data["1-sim/ckpt/leftYokePitch/anim"].v = 12;
+            data["1-sim/output/mcp/alt"].v = 25000;
+            data[Simulator::tankPath] = {xplmType_FloatArray, 0, "", {123, 45}};
+            auto others = data;
+            others[left.throttle].vec[1] = .21f;
+            others[mixture].vec[1] = .33f;
+            others[Simulator::tankPath].vec[0] = 330;
+            auto otherCommands = cmds;
+            auto swap = [&] {
+                data.swap(others);
+                cmds.swap(otherCommands);
+            };
+            double t = now();
+            string code = newCode();
+            auto caps = left.bind(plane);
+            captain.start(true, "127.0.0.1", code, plane, caps, t, ++port);
+            swap();
+            auto rightCaps = right.bind(plane);
+            officer.start(false, "127.0.0.1", code, plane, rightCaps, t, port);
+            swap();
+            auto step = [&](int n) {
+                while (n-- > 0) {
+                    t += .034;
+                    left.tick(t);
+                    left.afterFlightModel(t);
+                    swap();
+                    right.tick(t);
+                    right.afterFlightModel(t);
+                    swap();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            };
+            step(16);
+            assert(captain.live(t) && officer.live(t));
+            assert(!captain.motion.columns.mask && !(captain.motion.deck.dials & 2));
+            assert(!captain.motion.load.valid && !officer.motion.load.valid && right.loadProblem.empty());
+            assert(others[left.throttle].vec[0] == .42f);
+            assert(others[left.throttle].vec[1] == (plane.engineCount() == 1 ? .21f : .63f));
+            assert(others[mixture].vec[1] == (plane.model == "BE58" ? .9f : .33f));
+            assert(others[Simulator::tankPath].vec[0] == 330);
+            const auto primary = actions[0].path, secondary = actions[16].path;
+            swap();
+            XPLMCommandOnce(XPLMFindCommand(primary.c_str()));
+            XPLMCommandOnce(XPLMFindCommand(secondary.c_str()));
+            data[flap].v = .5;
+            swap();
+            step(15);
+            assert(cmds[primary].pressed == 1 && cmds[primary].released == 1);
+            assert(cmds[secondary].pressed == 1 && cmds[secondary].released == 1);
+            assert(otherCommands[primary].pressed == 1 && data[flap].v == .5);
+            officer.control(t);
+            step(4);
+            captain.control(t);
+            step(6);
+            assert(officer.flying() && !captain.flying());
+            others[roll].v = .48;
+            step(6);
+            assert(std::abs(data[roll].v - .48) < .001);
+            captain.takeControl(t);
+            step(6);
+            assert(!officer.flying() && captain.flying());
+            captain.stop();
+            left.clear();
+            swap();
+            officer.stop();
+            right.clear();
+            swap();
+            assert(registered == 0);
+        }
+    }
+    std::cout << "11 extra aircraft/XP pairs: commands, axes, flap, indexed mix, handoff, single throttle "
+                 "and FF isolation passed\n";
+}
+
+void bindingChecks() {
+    data.clear();
+    cmds.clear();
+    Session session;
+    Simulator sim(session);
+    for (auto axis : {"local_x", "local_y", "local_z", "local_vx", "local_vy", "local_vz", "P", "Q", "R"})
+        data[sim.pos + axis].type = xplmType_Double;
+    data[sim.pos + "q"] = {xplmType_FloatArray, 0, "", {1, 0, 0, 0}};
+    data[sim.throttle].type = xplmType_FloatArray;
+    auto &generic = data["sim/cockpit2/autopilot/altitude_dial_ft"];
+    auto &native = data["1-sim/output/mcp/alt"];
+    generic.v = 9000;
+    native.v = 15500;
+    auto &anim = data["1-sim/ckpt/foHsiModeSwitch/anim"];
+    for (int i = 0; i < 4; ++i)
+        cmds["1-sim/command/foHsiModeSwitch_set_" + std::to_string(i)] = {};
+    auto &cmd2 = cmds["1-sim/command/foHsiModeSwitch_set_2"];
+    unsigned detent = 0, index = 0;
+    for (unsigned i = 0; i < session.specs.size(); ++i)
+        if (session.specs[i].label == "foHsiModeSwitch")
+            detent = i;
+    for (unsigned i = 0; i < session.buttons.size(); ++i)
+        if (session.buttons[i].label == "CDU R legs")
+            index = i;
+    assert(index > 24 && detent > 10);
+    auto &button = data[session.buttons[index].button];
+    auto &press = cmds[session.buttons[index].path];
+    data["1-sim/ckpt/leftYokePitch/anim"].v = 3;
+    session.common = sim.bind();
+    assert(session.allowed(detent) && session.allowed(session.key(index)));
+    session.active = session.helloSeen = true;
+    session.regs.resize(session.specs.size());
+    sim.t = session.clock.last = now();
+    session.motion = sim.sample();
+    assert(session.motion.dials[1] == 15500 && session.motion.columns.mask == 1);
+    native.v = 99999;
+    assert(sim.sample().dials[1] == 9000);
+    native.v = NAN;
+    assert(sim.sample().dials[1] == 9000);
+    session.set(detent, 2);
+    assert(cmd2.pressed == 1 && cmd2.released == 1);
+    anim.v = 2;
+    session.set(detent, 2);
+    assert(cmd2.pressed == 1);
+    // Observe an actual rise through the after-physics callback. A second
+    // click gets no animation feedback and must never generate an extra press.
+    session.press(index, 0);
+    assert(press.pressed == 1 && !press.released);
+    button.v = 1;
+    sim.afterFlightModel(sim.t + .02);
+    assert(sim.hooks[index].observed == 1);
+    sim.t += .12;
+    sim.observe();
+    assert(press.released == 1);
+    button.v = 0;
+    sim.t += .03;
+    sim.observe();
+    session.press(index, 1);
+    session.press(index, 2);
+    assert(press.pressed == 2 && press.released == 1);
+    sim.t += .60;
+    session.clock.last = sim.t;
+    sim.observe();
+    assert(sim.hooks[index].unconfirmed == 1 && press.pressed == 2 && press.released == 2);
+    assert(session.events.empty());
+    session.stop();
+    sim.bind({"B738", "B738-0123456789ABCDEF", 12});
+    assert(!sim.sample().columns.mask && sim.sample().dials[1] == 9000);
+    sim.clear();
+    assert(registered == 0);
+    std::cout << "Native dial priority, bounded fallback, absolute detents, local animation feedback and no "
+                 "repeated clicks passed\n";
+}
+
 int main() {
     std::filesystem::create_directories(".build/fixture");
     std::ofstream(".build/fixture/version-777.txt") << "020613";
@@ -520,6 +718,14 @@ int main() {
     s.set(10, 0);
     assert(cmds["1-sim/command/parkbrake_trigger"].pressed == 1);
     menu(nullptr, reinterpret_cast<void *>(8));
+    assert(mockReport.find("DAL456A") == string::npos && mockReport.find(".build/fixture") == string::npos);
+    menu(nullptr, reinterpret_cast<void *>(14));
+    assert(a->page == 5);
+    a->draw();
+    menu(nullptr, reinterpret_cast<void *>(15));
+    assert(a->s.shareCallsign);
+    menu(nullptr, reinterpret_cast<void *>(15));
+    assert(!a->s.shareCallsign);
     assert(mockReport.find("VISUAL R/W") != string::npos);
     assert(mockReport.find("TOGGLE [common] beaconLightSwitch") != string::npos);
     unsigned beacon = 0;
@@ -698,6 +904,8 @@ int main() {
     XPluginStop();
     assert(windowCount == 0 && loops == 0 && registered == 0);
     twinCockpits();
+    bindingChecks();
+    otherCockpits();
     std::cout << "3D knob, button duration, bounded Yoke writes, switch feedback and MCP lamp check passed\n";
     std::cout << "Mock XPLM: startup, panel, callback suppression, motion, pilot mode and cleanup passed\n";
 }

@@ -1,8 +1,8 @@
 # CrewLink 777
 
-Two-seat shared cockpit for FlightFactor 777 v2. **0.3.0-alpha.1 • offline test build**. The two simulators share selected controls over a private IPv4 connection. Each pilot keeps an independent camera and local audio. There is no separate server application.
+Two-seat shared cockpit for FlightFactor 777 v2 and selected X-Plane aircraft. **0.4.0-alpha.1 • offline test build**. The two simulators share selected controls over a private IPv4 connection. Each pilot keeps an independent camera and local audio. There is no separate server application.
 
-[繁體中文安裝與操作](docs/zh-Hant.md) · [Test plan and limits](docs/verification.md) · [Build instructions](docs/build.md)
+[机型与按键检查](docs/aircraft.md) · [数据和隐私](docs/privacy.md) · [繁體中文安裝與操作](docs/zh-Hant.md) · [Test plan and limits](docs/verification.md) · [Build instructions](docs/build.md)
 
 No live two-simulator flight or VATSIM flight has been verified. Do the parked tests first and keep the first flights offline. Use appropriate individual licenses for both simulators and aircraft.
 
@@ -12,25 +12,34 @@ No live two-simulator flight or VATSIM flight has been verified. Do the parked t
 | --- | --- | --- |
 | FF 777-200ER / B772 | Experimental, requires an XP11-compatible FF aircraft | Targeted |
 | FF 777-300ER / B77W | Blocked | Targeted |
+| Laminar B738, BE58, C172 steam and C172 G1000 | Experimental | Experimental |
+| Laminar A333 | Unavailable | Experimental |
+| ToLiss A321 | Partial, XP11-compatible ACF | Partial, XP12 ACF |
 
-The package contains a macOS 11+ universal bundle (Intel and Apple Silicon) and a Windows x64 plugin. Use an OS supported by the aircraft and simulator too. XP11 uses the Intel plugin slice on Mac. Both pilots must load the same ICAO and identical six-digit FF v2 build. XP11 ↔ XP12 on B772 is experimental. No support for FF v1, the 777F, unrelated 777 models or mixed airframes.
+The package contains a macOS 11+ universal bundle (Intel and Apple Silicon) and a Windows x64 plugin. Use an OS supported by the aircraft and simulator too. XP11 uses the Intel plugin slice on Mac. For FF both pilots must load the same ICAO and identical six-digit FF v2 build. XP11 ↔ XP12 on B772 is experimental. No support for FF v1, the 777F, unrelated 777 models or mixed airframes.
+
+Additional profiles require the same simulator major version, airframe definition fingerprint, avionics and ordered control mapping. Keep the default Laminar directory names. Floatplanes, AI aircraft, Zibo and LevelUp are excluded. A321 detection requires its bundled smartcopilot.cfg as an identification marker. CrewLink ignores its contents and has no SmartCopilot dependency. Run one shared cockpit plugin at a time.
+
+On these extra aircraft, use the native cockpit view. Shared commands vary by panel. Try **Controls** for a paged list and **Coverage** for paired counts. The A321 profile covers a subset of FCU, EFIS and system controls, with only MCDU clear keys. Weight and fuel are comparison-only on all extra aircraft. The FF seat offsets, load writes, yoke animations, rotary correction and native CDU protections apply only to FF aircraft.
 
 ## Start a session
 
 1. Quit X-Plane. Extract the release ZIP. Copy the **CrewLink777** folder to **Resources/plugins/** on each computer. The paths should end in `CrewLink777/mac_x64/CrewLink777.xpl` and `CrewLink777/win_x64/CrewLink777.xpl`. Remove the folder to uninstall. The Mac bundle is ad-hoc signed and has no notarization. Use a trusted local build if macOS blocks the download.
-2. Join the same trusted LAN or private VPN. Load matching aircraft at the same stand, stationary with parking brakes set. Match fuel, payload, equipment, system state, navdata, weather and route. Wait for FF initialization. Pair offline at normal speed.
-3. Captain selects **Plugins → CrewLink 777 → Host & copy invite** on the correct private IP, then sends the entire invitation privately. This replaces the clipboard contents. The FO copies it and selects **Join from clipboard / FO**. Use matching 0.3.0-alpha.1 builds. Invitations expire after five minutes. After a failed attempt create a new one.
-4. Use **Move to my seat** in a 3D view. Manipulate the aircraft directly. The activity strip and crew panel are optional. The panel also has a manual pairing route with the IP and 32 hexadecimal characters.
+2. Join the same trusted LAN or private VPN. Load matching aircraft at the same stand, stationary with parking brakes set. Match fuel, payload, equipment, system state, navdata, weather and route. Wait for aircraft initialization. Pair offline at normal speed.
+3. Captain selects **Plugins → CrewLink 777 → Host & copy invite** on the correct private IP, then sends the entire invitation privately. This replaces the clipboard contents. The FO copies it and selects **Join from clipboard / FO**. Use matching 0.4.0-alpha.1 builds. Invitations expire after five minutes. After a failed attempt create a new one.
+4. On FF, use **Move to my seat** in a 3D view. Manipulate the aircraft directly. The activity strip and crew panel are optional. The panel also has a manual pairing route with the IP and 32 hexadecimal characters.
 5. The Captain initially flies. The FO requests control. Match physical controls and verbally confirm before the Captain grants it within 12 seconds. The flying seat supplies motion, throttle, pitch trim, pedal brakes and yoke data. The Captain can always reclaim control. **Disconnect** ends the session.
 
-## Cockpit coverage
+## FF cockpit coverage
 
-The profile probes 132 value candidates and 378 command candidates, including fallbacks. Only common controls are enabled. Select **Write interface report to Log.txt** after pairing to inspect runtime availability. Look for `[common]`, `COMMAND + ANIMATION`, `VISUAL R/W` and missing interfaces. A detected interface does not guarantee FF accepts it. Do not publish an entire log.
+The FF profile probes 168 value candidates and 549 command candidates, including fallbacks. These counts include multiple paths for a single control. Only common controls are enabled. Open **Check shared controls** to compare paired controls and locally observed button motion. The activity strip starts enabled and can be toggled from the menu. Select **Write interface report to Log.txt** after pairing to inspect runtime availability. Look for `[common]`, `COMMAND + ANIMATION`, `VISUAL R/W` and missing interfaces. A detected interface does not guarantee FF accepts it. Do not publish an entire log.
 
 - The plugin captures supported hardware commands and selected 3D animations. Coverage includes the MCP, both EFIS panels, MFD pages, radar, overhead electrical, fuel, air, hydraulic and lighting controls, trim, handles, radios and CDU keys. Each user keeps their own camera, audio and microphone. There is no video or pointer stream.
+- FF animated button pulses last at least 95 ms under normal operation. When a sampled up button receives a press, a local 450 ms window checks for movement. A missing indication never triggers a retry. An indication alone cannot confirm a mode change. The SDK can report a [writable dataref](https://developer.x-plane.com/sdk/XPLMDataAccess/) even when a simulator or aircraft overrides it.
+- The selector adapter looks for 71 possible sets of absolute commands with stable animation feedback. Where suitable it falls back to paired up/down commands. The two native FF reverse-idle hold commands are restricted to the flying seat while both aircraft are on the ground.
 - The flying pilot supplies stock control axes and six FF yoke samples. The other seat applies available writable visual channels after physics. Read-only or internally overwritten animations may stay local.
-- Heading, altitude, speed and vertical speed use observed knob movement, selector targets, bounded detents and feedback. Persistent mode, lamp or window differences trigger **MCP DISAGREE**. The plugin never engages modes from a lamp mismatch. Compare the FMA on both machines.
-- Corresponding CDU power, top line and last line are checked if exposed. Some overhead lamps and engine N1 are monitored. Each simulator calculates its own FMC, autopilot and systems. Load the same route, weather and initial conditions. EFB pages, ground operations, failures and internal FF states are outside full replication.
+- Heading, altitude, speed and vertical speed use observed knob movement, selector targets, bounded detents and feedback. The plugin prefers valid numeric FF indications and falls back to simulator selectors. See the [community MCP interface references](https://hubhop.mobiflight.com/aircraft/xplane/flight-factor/b777v2/). Persistent mode, lamp or window differences trigger **MCP DISAGREE**. The plugin never engages modes from a lamp mismatch. Compare the FMA on both machines.
+- Corresponding CDU power, top line and last line are checked if exposed. A recognized 14×24 LEGS page can also warn of different visible left-column fixes. This checks only the displayed portion. Some overhead lamps and engine N1 are monitored. Each simulator calculates its own FMC, autopilot and systems. Load the same route, weather and initial conditions. EFB pages, ground operations, failures and internal FF states are outside full replication.
 - Motion and input sharing suspend at about 350 ms of stale data or 650 ms smoothed round trip. A 1.4 second timeout, stale queued controls, excessive input rate or large position error ends sharing. Be ready to fly locally. Re-pair parked.
 
 ## Native SimBrief REQUEST and LOAD
@@ -47,7 +56,7 @@ CrewLink can recognize REQUEST and LOAD on supported 14-line RTE screens. A dete
 
 The parser accepts airport-to-airport [X-Plane 1100 FMS routes](https://developer.x-plane.com/article/flightplan-files-v11-fms-file-format/) up to 96 KiB and 800 points. For native OFP, performance and winds use FF's EFB SimBrief and FMC datalink workflow on each aircraft. Use Detailed Navlog for route uplink. The plugin does not sign in, fetch online plans, share account credentials or replace the actual aircraft load with planned weights.
 
-## Weight and balance
+## FF weight and balance
 
 The Captain owns the load sheet even while the FO flies. Use **Compare weight and fuel** to see both seats in kilograms. With both aircraft parked, stopped and braked, supported payload stations or aggregate payload and zero-fuel CG, plus tank fuel weights, flow from Captain to FO. Gross weight and empty mass are checked. Zero-fuel weight is computed from gross and fuel. The plugin never writes the aircraft definition, maximums or empty mass. Verify the load in FF itself. Passenger lists and ground animations stay local.
 
@@ -59,9 +68,13 @@ Select a private IPv4 reachable by the other pilot, for example a mesh VPN addre
 
 One-time invitations contain a 128-bit random secret. Pairing uses fresh challenges and HMAC-SHA256 proofs. Directional Monocypher XChaCha20-Poly1305 streams protect session records. Send invitations over a private authenticated channel and replace clipboard contents after use. Anyone with an invitation may impersonate a peer or read a captured session. There is no forward secrecy or independent security audit. Use a trusted encrypted tunnel for remote sessions. No central relay, account password, FF key or VATSIM credential is needed by CrewLink.
 
+## Privacy
+
+The plugin exchanges simulation, control, radio role and PTT data directly with the paired peer. It sends CDU keypresses including letters and numbers. Keep private information off shared controls. Only a deliberate route share sends a validated .fms plan. There is no developer analytics or microphone capture in this build. Disconnect clears recent crew activity. Manual reports remain in local Log.txt. Invites can remain in clipboard history. Other online services have independent privacy rules.
+
 ## VATSIM via xPilot
 
-After validating the exact configuration offline, the Captain connects as the visible pilot, e.g. **CPA777**. The FO uses their own account, checks **Observer** in xPilot and appends one letter, e.g. **CPA777A**. Keep these connection roles when changing the pilot flying. CrewLink reads xPilot login status and callsign when available. It warns about mismatches and ends sharing if the FO is detected as a visible pilot. It cannot disconnect either user from VATSIM. Verify xPilot directly. Audio routing, TX/RX, IDENT and transponder mode remain local. Only the transponder code is shared. The visible pilot handles the flight plan.
+After validating the exact configuration offline, the Captain connects as the visible pilot, e.g. **CPA777**. The FO uses their own account, checks **Observer** in xPilot and appends one letter, e.g. **CPA777A**. Keep these connection roles when changing the pilot flying. CrewLink reads xPilot login status and callsign when available. It sends the role and withholds the callsign by default. For automatic suffix checks both pilots can select **Share xPilot callsign with crew**. The choice resets on disconnect. Sharing stops if the FO is detected as a visible pilot. It cannot disconnect either user from VATSIM. Verify xPilot directly. Audio routing, TX/RX, IDENT and transponder mode remain local. Only the transponder code is shared. The visible pilot handles the flight plan.
 
 ## Bind the crew controls
 

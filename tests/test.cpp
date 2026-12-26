@@ -87,7 +87,90 @@ void routeTests() {
     });
     std::cout << "FMS route parsing, opt-in save, authority, digest and collision tests passed\n";
 }
+void profilesTest() {
+    auto id = [](string variant, int xp) {
+        return Identity{variant.substr(0, 4), variant + "-0123456789ABCDEF", xp};
+    };
+    const auto stock = id("B738", 12);
+    rejects([&] { stock.compatible(id("B738", 11)); });
+    rejects([&] { stock.compatible(Identity{"B738", "B738-0123456789ABCDE0", 12}); });
+    rejects([&] { id("C172G", 12).compatible(id("C172S", 12)); });
+    rejects([&] { id("A333", 11).validate(); });
+    rejects([&] { id("ZZZZ", 12).validate(); });
+    rejects([&] { Identity{"C172", "C172G-ZZZZZZZZZZZZZZZZ", 12}.validate(); });
+    rejects([&] { Identity{"B738", "020613", 12}.validate(); });
+    rejects([&] { parseInvite("CL777-5 100.64.1.5 " + newCode()); });
+    auto dir = fs::temp_directory_path() / ("crewlink-model-" + newCode());
+    auto folder = dir / "Aircraft" / "Laminar Research" / "Boeing 737-800";
+    fs::create_directories(folder);
+    auto file = folder / "b738.acf";
+    std::ofstream(file, std::ios::binary) << "I\n1200 Version\n" << string(20000, 'a') << "\n";
+    auto original = identifyOther(file, "B738", "Alex Unruh", 12);
+    std::ofstream(file, std::ios::binary) << "I\r\n1200 Version\r\n" << string(20000, 'a') << "\r\n";
+    original.compatible(identifyOther(file, "B738", "Alex Unruh", 12));
+    std::ofstream(file, std::ios::app) << "changed";
+    rejects([&] { original.compatible(identifyOther(file, "B738", "Alex Unruh", 12)); });
+    rejects([&] { identifyOther(file, "B738", "other", 12); });
+    rejects([&] { identifyOther(folder / "b738_AI.acf", "B738", "Alex Unruh", 12); });
+    rejects([&] { identifyOther(folder.parent_path() / "Zibo" / "b738.acf", "B738", "Alex Unruh", 12); });
+    fs::remove(file);
+    for (auto current = folder; current != dir; current = current.parent_path())
+        fs::remove(current);
+    fs::remove(dir);
+
+    for (int xp : {11, 12}) {
+        for (string name : {"C172S", "C172G", "BE58", "B738", "A333", "A321"}) {
+            if (xp == 11 && name == "A333")
+                continue;
+            auto current = id(name, xp);
+            Session local;
+            local.selectProfile(current);
+            expect(local.profile.glass() == (name == "C172G"), "panel variant");
+            expect(local.profile.engineCount() == (current.model == "C172" ? 1 : 2), "engine count");
+            std::set<string> paths;
+            for (const auto &d : local.specs)
+                check(paths.insert(d.path).second && d.path.find("1-sim/") == string::npos &&
+                          !d.valid(d.hi + 10.f),
+                      "bad shared state mapping");
+            for (const auto &a : local.buttons)
+                check(paths.insert(a.path).second && a.button.empty() && a.path.rfind("1-sim/", 0) != 0 &&
+                          a.path.find("ptt") == string::npos && a.path.find("sim/operation/") == string::npos,
+                      "bad shared command mapping");
+            expect(paths.size() == local.specs.size() + local.buttons.size() && local.buttons.size() >= 30,
+                   "distinct aircraft mappings");
+            expect(local.specs[4].label == "SQUAWK" &&
+                       bool(paths.count("sim/cockpit2/controls/gear_handle_down")) ==
+                           (current.model != "C172"),
+                   "radio slots and fixed landing gear");
+            auto originalId = mappingId(local.specs, local.buttons);
+            std::swap(local.buttons[0], local.buttons[1]);
+            expect(mappingId(local.specs, local.buttons) != originalId, "ordered schema");
+            std::swap(local.buttons[0], local.buttons[1]);
+            local.me = current;
+            local.availability = Bytes(paths.size(), 1);
+            Writer w;
+            w.u8(1);
+            w.str(current.model);
+            w.str(current.version);
+            w.u8(uint8_t(xp));
+            w.b += originalId;
+            w.u16(uint16_t(paths.size()));
+            w.b += local.availability;
+            w.b.back() = 0;
+            Reader r{w.b};
+            local.receive(r, 1.);
+            expect(local.allowed(8) && local.allowed(9) && !local.allowed(unsigned(paths.size() - 1)),
+                   "FF-specific fallback never applied to other aircraft");
+            local.stop();
+            expect(local.history.empty() && local.common.empty(), "disconnect clears activity");
+        }
+    }
+    std::cout
+        << "Aircraft profiles, pairing, mapping order, private file IDs and fallback isolation passed\n";
+}
+
 void unit() {
+    profilesTest();
     routeTests();
     for (auto ip :
          {"192.168.2.1", "10.123.12.9", "172.31.0.33", "100.64.0.1", "100.127.255.254", "127.0.0.1"})
@@ -103,11 +186,11 @@ void unit() {
     auto code = newCode();
     auto parsed = parseInvite(invitation("100.64.1.2", code) + "\n");
     expect(parsed.first == "100.64.1.2" && parsed.second == code, "clipboard invite");
-    rejects([&] { parseInvite("CL777-5 1.2.3.4 " + code); });
-    rejects([&] { parseInvite("CL777-5 100.64.1.5 " + code + " unexpected"); });
+    rejects([&] { parseInvite("CL777-6 1.2.3.4 " + code); });
+    rejects([&] { parseInvite("CL777-6 100.64.1.5 " + code + " unexpected"); });
     rejects([&] { parseInvite("CL777-2 10.0.0.2 " + code); });
-    rejects([&] { parseInvite("CL777-5 10.0.0.2 1234567890123456"); });
-    rejects([&] { parseInvite("CL777-5 10.0.0.2 " + string(32, 'G')); });
+    rejects([&] { parseInvite("CL777-6 10.0.0.2 1234567890123456"); });
+    rejects([&] { parseInvite("CL777-6 10.0.0.2 " + string(32, 'G')); });
     RecordStream tx, rx, wrong;
     tx.init(code, "test/forward");
     rx.init(code, "test/forward");
@@ -294,6 +377,25 @@ void unit() {
     expect(sys.compare(peer) == "CDU C PAGE", "center CDU divergence");
     peer.cdu[2].power = unknown;
     expect(sys.compare(peer).empty(), "missing CDU data");
+    auto legs = [](string wp, string eta) {
+        string text(14 * 24, ' ');
+        text.replace(0, 14, "ACT RTE 1 LEGS");
+        text.replace(2 * 24, 5, "AGNES");
+        text.replace(4 * 24, wp.size(), wp);
+        text.replace(2 * 24 + 15, eta.size(), eta);
+        CduCheck screen{1, 123, 456};
+        screen.readPrompts(text.c_str(), 14, 24);
+        Writer wire;
+        screen.write(wire);
+        expect(wire.b.find("AGNES") == string::npos && wire.b.size() == 13, "CDU checks only");
+        Reader read{wire.b};
+        return CduCheck::read(read);
+    };
+    auto earlier = legs("GULP1", "1213Z"), later = legs("GULP1", "1218Z"), other = legs("GULP2", "1213Z");
+    expect(earlier.fixes && earlier.compare(later).empty(), "ignore changing predictions on LEGS");
+    expect(earlier.compare(other) == "LEGS FIXES", "same page but different visible waypoint");
+    other.readPrompts("", 0, 0);
+    expect(!other.fixes && earlier.compare(other).empty(), "unknown screen suppresses waypoint comparison");
     Rotary r1;
     r1.observe(1, true, 30000, 0, true, true, false, 1);
     r1.observe(1, true, 31000, 0, true, true, false, 1.05);
@@ -386,6 +488,14 @@ void tests() {
     expect(f.sets == 0 && c.sets == 0, "no writes on mismatch");
     c.s.stop();
     f.s.stop();
+    std::swap(f.s.buttons[0], f.s.buttons[1]);
+    c.open(true, pin, ++port);
+    f.open(false, pin, port);
+    rejects([&] { advance(20); });
+    expect(f.sets == 0 && c.sets == 0, "same-sized different mappings rejected before writes");
+    c.s.stop();
+    f.s.stop();
+    std::swap(f.s.buttons[0], f.s.buttons[1]);
     c.open(true, pin, ++port);
     f.open(false, pin, port, {"B772", "020613", 11});
     f.values[0] = 128000;
@@ -441,6 +551,13 @@ void tests() {
     t = now();
     advance(15);
     expect(c.s.otherPilot.mode == 2 && f.s.otherPilot.mode == 1, "pilot and observer");
+    expect(c.s.otherPilot.call.empty() && f.s.otherPilot.call.empty(), "callsign private by default");
+    f.s.shareCallsign = true;
+    advance(5);
+    expect(c.s.otherPilot.call == "CCA345A" && f.s.otherPilot.call.empty(), "callsign opt-in one direction");
+    f.s.shareCallsign = false;
+    advance(5);
+    expect(c.s.otherPilot.call.empty(), "callsign hidden again");
     int starts = 0, ends = 0;
     bool capTx = false, foTx = false;
     auto &cap = c.s.radio;

@@ -32,7 +32,7 @@ struct App {
     std::vector<string> addresses;
     size_t choice = 0;
     std::vector<string> menuIPs;
-    bool showFeed = false;
+    bool showFeed = true;
     Route preview;
     fs::path planFolder() const {
         char path[4096]{};
@@ -84,12 +84,15 @@ struct App {
         add("Share previewed route  /  CAPT", 11);
         add("Save shared route  /  FO", 12);
         add("Show CO ROUTE", 13);
+        add("Check shared controls", 14);
+        add(s.shareCallsign ? "Stop sharing xPilot callsign" : "Share xPilot callsign with crew", 15);
         add("Write interface report to Log.txt", 8);
         add("Disconnect", 7);
         add("Open crew panel", 0);
     }
     string ip, code, info, error;
     int focus = 0, page = 0, cdu = 0, left = 0, top = 0;
+    size_t firstButton = 0;
     double until = 0;
     std::vector<Box> boxes;
     void say(string text) {
@@ -103,7 +106,7 @@ struct App {
         choice = 0;
         try {
             auto a = aircraft();
-            info = a.model + "    XP " + std::to_string(a.xp) + "    FF " + a.version;
+            info = a.model + "    XP " + std::to_string(a.xp) + (a.ff() ? "    FF " : "    ") + a.version;
         } catch (const std::exception &e) {
             info = e.what();
         }
@@ -125,8 +128,15 @@ struct App {
             XPLMSetWindowIsVisible(banner, 0);
         select(0);
         s.stop();
+        s.motion = {};
+        s.pilot = {};
+        bool sharing = s.shareCallsign;
+        s.shareCallsign = false;
+        firstButton = 0;
         preview = {};
         sim.clear();
+        if (sharing && menu)
+            menuItems();
         wipe(code);
         page = 0;
         error.clear();
@@ -140,7 +150,7 @@ struct App {
             code = newCode();
         }
         try {
-            auto caps = sim.bind();
+            auto caps = sim.bind(plane);
             s.start(captain, captain ? addresses[choice] : ip, code, plane, caps, now());
             page = 0;
             until = 0;
@@ -262,7 +272,7 @@ struct App {
         }
         box(22, 337, 477, 1, rule);
         text(22, 365, "PREFLIGHT", gold);
-        text(22, 391, "Park at the same stand. Match FF build, fuel, weight and systems.");
+        text(22, 391, "Park at the same stand. Match aircraft, build, load and systems.");
         text(22, 414, "Pair offline before connecting xPilot. Use separate licenses.", dim);
     }
     void bar(int x, int y, int w, float v, bool center) {
@@ -293,9 +303,9 @@ struct App {
         text(22, 170, captain ? "FO INPUTS" : "CAPT INPUTS", dim);
         text(182, 170, s.pttStatus(), s.radio.keyed ? mint : s.radio.held ? gold : dim);
         const char *labels[] = {"PITCH", "ROLL", "YAW", "THR L", "THR R"};
-        for (int j = 0; j < 5; j++) {
+        for (int j = 0; j < 3 + s.profile.engineCount(); j++) {
             int x = 22 + 97 * j;
-            text(x, 194, labels[j], dim);
+            text(x, 194, j == 3 && s.profile.engineCount() == 1 ? "THR" : labels[j], dim);
             bar(x, 204, 87, j < 3 ? m.stick[j] : m.thrust[j - 3], j < 3);
         }
         text(22, 242, "CREW ACTIVITY", dim);
@@ -337,6 +347,16 @@ struct App {
             y += 22;
         };
         auto kg = [](const Motion &m, float value) { return m.load.valid ? value : float(NAN); };
+        if (!s.profile.ff()) {
+            auto fuel = [](const Motion &m) { return m.systems.fuel >= 0 ? m.systems.fuel : float(NAN); };
+            bool small = s.profile.model == "C172" || s.profile.model == "BE58";
+            row("Gross", c.mass, f.mass, small ? 2 : 30);
+            row("Zero fuel", c.mass - fuel(c), f.mass - fuel(f), small ? 2 : 25);
+            row("Fuel total", fuel(c), fuel(f), small ? 1 : 8);
+            text(22, 270, "Comparison only / match fuel and payload locally.", gold);
+            text(22, 297, "No automatic tank, payload or CG changes on this aircraft.", dim);
+            return;
+        }
         row("Gross", c.mass, f.mass, 30);
         row("Zero fuel", kg(c, c.mass - c.systems.fuel), kg(f, f.mass - f.systems.fuel), 25);
         row("Empty", kg(c, c.load.empty), kg(f, f.load.empty), 25);
@@ -356,7 +376,65 @@ struct App {
                                                      : "Captain load sheet / gross and CG checked locally";
         text(22, 370, status, sim.loadCandidate.empty() ? dim : gold, 475);
     }
+    void coverage() {
+        auto n = s.specs.size();
+        size_t states = 0, actions = 0, animated = 0, witnessed = 0, unconfirmed = 0;
+        for (size_t i = 0; i < n; ++i)
+            if (s.allowed(unsigned(i)))
+                ++states;
+        for (const auto &h : sim.hooks) {
+            if (!s.allowed(s.key(h.id)))
+                continue;
+            ++actions;
+            if (h.anim.scalar())
+                ++animated;
+            witnessed += h.observed;
+            unconfirmed += h.unconfirmed;
+        }
+        text(22, 127, "PAIRED CONTROLS   /   " + s.me.model, mint);
+        auto row = [&](int y, string label, size_t x, size_t total) {
+            text(22, y, label, dim, 265);
+            text(310, y, std::to_string(x) + "  /  " + std::to_string(total));
+        };
+        row(160, "Values shared / candidates", states, n);
+        row(185, "Commands shared / candidates", actions, s.buttons.size());
+        row(210, "Buttons with animation feedback", animated, actions);
+        row(235, "Press motion seen / checks finished", witnessed, witnessed + unconfirmed);
+        text(22, 260, "Value readback warnings", dim);
+        text(310, 260, std::to_string(sim.missed), sim.missed ? gold : white);
+        text(22, 298, "A shared command can still be ignored by the aircraft.", gold);
+        text(22, 324, "Watch both cockpits. No automatic repeat on a missed press.", dim);
+        text(22, 357, "Use the plugin menu for the full local Log.txt report.", dim);
+    }
+    void aircraftPad() {
+        std::vector<unsigned> paired;
+        for (unsigned i = 0; i < s.buttons.size(); ++i)
+            if (s.allowed(s.key(i)))
+                paired.push_back(i);
+        if (firstButton >= paired.size())
+            firstButton = 0;
+        size_t end = std::min(paired.size(), firstButton + 20);
+        button(22, 109, 90, 50, "Previous", false, firstButton > 0);
+        button(409, 109, 90, 51, "Next", false, end < paired.size());
+        text(138, 130,
+             paired.empty() ? "No shared commands"
+                            : std::to_string(firstButton + 1) + " - " + std::to_string(end) + "   /   " +
+                                  std::to_string(paired.size()) + " commands",
+             mint, 260);
+        bool ready = s.live(now());
+        for (size_t k = firstButton; k < end; ++k) {
+            int cell = int(k - firstButton);
+            auto i = paired[k];
+            button(22 + cell % 4 * 121, 151 + cell / 4 * 40, 114, 1000 + int(i), s.buttons[i].label, false,
+                   ready);
+        }
+        text(22, 369, "Use either 3D cockpit directly. This pad is optional.", dim);
+    }
     void pad() {
+        if (page == 5 || (!s.profile.ff() && page == 2))
+            return coverage();
+        if (!s.profile.ff())
+            return aircraftPad();
         bool ready = s.live(now());
         if (page == 1) {
             for (int i = 0; i < 24; i++) {
@@ -442,7 +520,8 @@ struct App {
             snprintf(str, sizeof str, "%s    %s    %d ms RTT    %d ms jitter", captain ? "CAPT" : "FO",
                      s.me.model.c_str(), int(s.clock.rtt * 1000), int(s.clock.jitter * 1000));
             text(195, 30, str, s.live(now()) ? mint : gold);
-            const char *tabs[] = {"Flight", "MCP", "CDU", "VATSIM", "Weight"};
+            const char *tabs[] = {"Flight", s.profile.ff() ? "MCP" : "Controls",
+                                  s.profile.ff() ? "CDU" : "Coverage", "VATSIM", "Weight"};
             for (int j = 0; j < 5; j++)
                 button(22 + 97 * j, 63, 89, 40 + j, tabs[j], page == j);
             if (page == 0)
@@ -453,11 +532,14 @@ struct App {
                 radios();
             else
                 pad();
-            button(22, 388, 148, 22, "Seat view");
+            if (s.profile.ff())
+                button(22, 388, 148, 22, "Seat view");
+            else
+                button(22, 388, 148, 42, "Coverage");
             button(185, 388, 148, 23, "Hide panel");
             button(349, 388, 150, 15, "Disconnect");
         } else {
-            text(348, 30, "0.3    /    TEST BUILD", dim);
+            text(348, 30, "0.4    /    TEST BUILD", dim);
             lobby();
         }
         if (now() < until) {
@@ -489,6 +571,7 @@ struct App {
         else if (id == 20)
             s.control(now());
         else if (id == 22) {
+            check(s.profile.ff(), "Use the aircraft's own 3D view controls");
             Ref head("sim/graphics/view/pilots_head_x");
             check(head.writable && !Ref("sim/graphics/view/view_is_external").get(),
                   "Select a 3D cockpit view first");
@@ -499,6 +582,10 @@ struct App {
             cdu = id - 30;
         else if (id >= 40 && id <= 44)
             page = id - 40;
+        else if (id == 50 && firstButton >= 20)
+            firstButton -= 20;
+        else if (id == 51 && firstButton + 20 < s.buttons.size())
+            firstButton += 20;
         else if (id >= 1000 && s.live(now())) {
             unsigned i = id - 1000;
             if (s.allowed(s.key(i))) {
@@ -614,6 +701,18 @@ void menu(void *, void *arg) {
             }
             return;
         }
+        if (id == 14) {
+            check(a->s.active, "Connect first");
+            a->page = a->s.profile.ff() ? 5 : 2;
+            a->show();
+            return;
+        }
+        if (id == 15) {
+            a->s.shareCallsign = !a->s.shareCallsign;
+            a->menuItems();
+            a->say(a->s.shareCallsign ? "xPilot callsign shared with crew" : "xPilot callsign hidden");
+            return;
+        }
         if (id == 9) {
             check(a->s.active, "Connect first");
             a->page = 4;
@@ -680,7 +779,7 @@ void menu(void *, void *arg) {
 PLUGIN_API int XPluginStart(char *name, char *sig, char *desc) {
     strcpy(name, "CrewLink 777");
     strcpy(sig, "org.crewlink777.cockpit");
-    strcpy(desc, "Two-seat shared cockpit for FF777 v2 / test build");
+    strcpy(desc, "Two-seat shared cockpit for FF777 v2 and selected aircraft / test build");
     XPLMEnableFeature("XPLM_USE_NATIVE_PATHS", 1);
     if (!crew::startNetwork())
         return 0;

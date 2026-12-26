@@ -1,5 +1,5 @@
 #pragma once
-#include "model.hpp"
+#include "profiles.hpp"
 #include "radio.hpp"
 #include "route.hpp"
 
@@ -48,12 +48,25 @@ struct Session {
     bool host = false, helloSent = false, helloSeen = false, active = false;
     Timing clock;
     Pilot pilot, otherPilot;
+    bool shareCallsign = false;
     Motion motion, other;
     Authority pf;
     Radio radio;
     double lastSent = -1, readyTime = -1;
-    const std::vector<Datum> specs = fields();
-    const std::vector<Action> buttons = actions();
+    Identity profile{"B772", "020000", 12};
+    std::vector<Datum> specs = fields();
+    std::vector<Action> buttons = actions();
+    void selectProfile(const Identity &id) {
+        check(!wire.open(), "Disconnect before changing aircraft");
+        id.validate();
+        auto nextFields = aircraftFields(id);
+        auto nextButtons = aircraftActions(id);
+        check(nextFields.size() <= 256 && nextFields.size() + nextButtons.size() < 3900,
+              "Aircraft profile exceeds protocol limits");
+        profile = id;
+        specs = std::move(nextFields);
+        buttons = std::move(nextButtons);
+    }
     std::vector<Register> regs;
     Bytes availability, common;
     std::deque<Note> history;
@@ -91,6 +104,7 @@ struct Session {
         acknowledged = 0;
         peer = {};
         otherPilot = {};
+        history.clear();
         other = {};
         events.clear();
         edits.clear();
@@ -102,6 +116,10 @@ struct Session {
                int port = Port) {
         stop();
         identity.validate();
+        if (profile.ff())
+            check(identity.ff(), "Select the matching aircraft profile");
+        else
+            profile.compatible(identity);
         me = identity;
         check(caps.size() == specs.size() + buttons.size(), "Profile size mismatch");
         availability = std::move(caps);
@@ -136,6 +154,9 @@ struct Session {
     void command(unsigned i, unsigned phase, double t, uint8_t prompt = 0) {
         if (!live(t) || !allowed(key(i)) || phase > 2)
             return;
+        if (buttons.at(i).groundHold && phase != 2 &&
+            (phase != 1 || !flying() || handingOver() || !motion.ground || !other.ground))
+            return;
         check(events.size() < 64, "Too many simultaneous inputs");
         events.push_back({i, phase, prompt});
     }
@@ -146,7 +167,7 @@ struct Session {
         const auto &d = specs[i];
         if (!d.valid(value))
             return;
-        if (!reg.initialized && host) {
+        if (!reg.initialized && host && !reg.revision) {
             reg = {3, value, 0, true};
             edits.push_back({i, 3, value});
         } else if (!live(t)) {
@@ -165,6 +186,7 @@ struct Session {
         w.str(me.model);
         w.str(me.version);
         w.u8(uint8_t(me.xp));
+        w.b += mappingId(specs, buttons);
         w.u16(uint16_t(availability.size()));
         w.b += availability;
         wire.sendPacket(w.b);
@@ -179,7 +201,9 @@ struct Session {
         w.u8(pf.fo);
         w.u8(requestFO ? 1 : requestReturn ? 2 : 0);
         radio.frame(host).write(w);
-        pilot.encode(w);
+        // The peer needs only the role for duplicate-aircraft protection.
+        // Crew PTT checks the local login even when sharing a callsign is off.
+        Pilot{pilot.mode, shareCallsign && pilot.mode > 0 ? pilot.call : string{}}.encode(w);
         motion.write(w);
         w.u16(uint16_t(edits.size()));
         for (auto e : edits) {
@@ -187,6 +211,14 @@ struct Session {
             w.u32(e.stamp);
             w.f(e.value);
         }
+        // A handover invalidates pending ground holds but never a release.
+        events.erase(std::remove_if(events.begin(), events.end(),
+                                    [&](const Event &e) {
+                                        return buttons[e.id].groundHold && e.phase != 2 &&
+                                               (!flying() || handingOver() || !motion.ground ||
+                                                !other.ground);
+                                    }),
+                     events.end());
         w.u16(uint16_t(events.size()));
         for (auto e : events) {
             w.u16(uint16_t(e.id));
@@ -209,38 +241,20 @@ struct Session {
         if (kind == 1 && !helloSeen) {
             peer = {r.str(), r.str(), int(r.u8())};
             me.compatible(peer);
+            check(r.bytes(32) == mappingId(specs, buttons), "Different cockpit control maps");
             check(r.u16() == availability.size(), "Different plugin builds");
             common = r.bytes(availability.size());
             r.end();
             check(common.find_first_not_of(Bytes("\0\1", 2)) == string::npos, "Invalid control mask");
             for (size_t i = 0; i < common.size(); i++)
                 common[i] = (common[i] == 1 && availability[i] == 1);
-            // Prefer the actual FF lever when both builds export it.
-            if (common[6])
-                common[8] = 0;
-            if (common[7])
-                common[9] = 0;
-            auto prefer = [&](const string &primary, const string &secondary) {
-                bool present = false;
-                for (unsigned i = 0; i < specs.size(); ++i)
-                    if (specs[i].label == primary && common[i])
-                        present = true;
-                if (present)
-                    for (unsigned i = 0; i < specs.size(); ++i)
-                        if (specs[i].label == secondary)
-                            common[i] = 0;
-            };
-            prefer("foHsiModeSwitch", "FO MAP MODE");
-            prefer("foHsiRangeSwitch", "FO MAP RANGE");
-            prefer("cptHsiModeSwitch", "CAPT MAP MODE");
-            prefer("cptHsiRangeSwitch", "CAPT MAP RANGE");
-            unsigned fallback = unsigned(specs.size()) - 5;
-            for (string primary : {"beaconLightSwitch", "navLightSwitch", "strobeLightSwitch",
-                                   "taxiLightSwitch", "passSignsSeatbeltsSwitch"}) {
-                for (unsigned i = 0; i < fallback; i++)
-                    if (specs[i].label == primary && common[i])
-                        common[fallback] = 0;
-                fallback++;
+            if (profile.ff()) {
+                // Prefer the actual FF lever when both builds export it.
+                if (common[6])
+                    common[8] = 0;
+                if (common[7])
+                    common[9] = 0;
+                preferFFControls(specs, buttons, common);
             }
             helloSeen = true;
             return;
@@ -277,7 +291,7 @@ struct Session {
             auto id = r.u16(), phase = r.u8();
             check(id < buttons.size() && allowed(key(id)) && phase <= 2);
             auto prompt = uint8_t(r.u8());
-            check(prompt <= 5 && (!prompt || (phase != 2 && cduSlot(buttons[id].label) >= 0)),
+            check(prompt <= 5 && (!prompt || (profile.ff() && phase != 2 && cduSlot(buttons[id].label) >= 0)),
                   "Invalid uplink key");
             inputs.push_back({id, phase, prompt});
         }
@@ -358,7 +372,10 @@ struct Session {
             }
         }
         for (auto e : inputs) {
-            if (e.phase != 2 && allowPrompt && !allowPrompt(e.id, e.prompt)) {
+            if (buttons[e.id].groundHold && e.phase != 2 &&
+                (e.phase != 1 || flying() || !live(t) || epoch != pf.epoch || !motion.ground || !m.ground))
+                continue;
+            if (profile.ff() && e.phase != 2 && allowPrompt && !allowPrompt(e.id, e.prompt)) {
                 note("CHECK CDU / REQUEST or LOAD differs", t);
                 continue;
             }

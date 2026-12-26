@@ -5,14 +5,14 @@ namespace crew {
 inline string invitation(const string &ip, const string &code) {
     address(ip);
     check(validCode(code), "Bad invite");
-    return "CL777-5 " + ip + " " + code;
+    return "CL777-6 " + ip + " " + code;
 }
 inline std::pair<string, string> parseInvite(string text) {
     check(text.size() < 66, "Invalid invite");
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
         text.pop_back();
     auto split = text.find(' ', 8);
-    check(text.rfind("CL777-5 ", 0) == 0 && split != string::npos && text.find('\0') == string::npos,
+    check(text.rfind("CL777-6 ", 0) == 0 && split != string::npos && text.find('\0') == string::npos,
           "Copy a CrewLink 777 invitation first");
     auto ip = text.substr(8, split - 8), code = text.substr(split + 1);
     check(invitation(ip, code) == text, "Bad invite");

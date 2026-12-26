@@ -1,27 +1,12 @@
 #pragma once
 #include "mcp.hpp"
+#include "ff_controls.hpp"
+#include "identity.hpp"
 #include "load.hpp"
 #include <cstdio>
 #include <deque>
 #include <functional>
 namespace crew {
-struct Identity {
-    string model, version;
-    int xp = 0;
-    void validate() const {
-        check((xp == 11 || xp == 12) && (model == "B772" || (model == "B77W" && xp == 12)),
-              "Load FF B772 or XP12 B77W");
-        check(version.size() == 6 && version[0] == '0' && version[1] == '2' &&
-                  version.find_first_not_of("0123456789") == string::npos,
-              "FF777 v2 version unavailable");
-    }
-    void compatible(const Identity &peer) const {
-        validate();
-        peer.validate();
-        check(model == peer.model, "Different airframes. Match 772 or 77W");
-        check(version == peer.version, "Different FF builds. Match versions");
-    }
-};
 struct Pilot {
     int mode = -1;
     string call;
@@ -40,7 +25,7 @@ struct Pilot {
             return "NO XPILOT";
         if (!mode)
             return "OFFLINE";
-        return call + (mode == 1 ? " PILOT" : " OBS");
+        return (call.empty() ? "HIDDEN" : call) + (mode == 1 ? " PILOT" : " OBS");
     }
 };
 inline string networkWarning(const Pilot &c, const Pilot &f) {
@@ -49,13 +34,15 @@ inline string networkWarning(const Pilot &c, const Pilot &f) {
     if (c.mode == 2)
         return "CAPT: use Pilot mode in xPilot";
     if (c.mode == 1 && f.mode == 2) {
-        if (c.call.empty() || f.call.size() != c.call.size() + 1 ||
-            f.call.compare(0, c.call.size(), c.call) != 0 || f.call.back() < 'A' || f.call.back() > 'Z')
+        if (c.call.empty() || f.call.empty())
+            return "Pilot + Observer / verify callsigns in xPilot";
+        if (f.call.size() != c.call.size() + 1 || f.call.compare(0, c.call.size(), c.call) != 0 ||
+            f.call.back() < 'A' || f.call.back() > 'Z')
             return "FO: use CAPT callsign plus a letter";
         return "Pilot + Observer / check voice locally";
     }
     if (c.mode == 1)
-        return "FO: Observer mode / e.g. " + c.call + "A";
+        return c.call.empty() ? "FO: select Observer in xPilot" : "FO: Observer mode / e.g. " + c.call + "A";
     if (f.mode == 2)
         return "CAPT: connect xPilot in Pilot mode";
     return "xPilot: CAPT Pilot / FO Observer";
@@ -110,12 +97,13 @@ inline constexpr const char *systemLamps[] = {"batteryOFF",
 // unit. Ignore the live data rows, e.g. fuel predictions and changing ETAs.
 struct CduCheck {
     uint8_t power = unknown;
-    uint32_t title = 0, scratch = 0;
+    uint32_t title = 0, scratch = 0, fixes = 0;
     // Local snapshot only. Send the selected prompt with the physical key,
     // never the screen text. Slot order is L1..L6, R1..R6.
     std::array<uint8_t, 12> uplink{};
     void readPrompts(const char *screen, int h, int w) {
         uplink = {};
+        fixes = 0;
         if (h != 14 || w < 20 || w > 64)
             return;
         auto clean = [](const char *p, int size) {
@@ -134,6 +122,32 @@ struct CduCheck {
         if (active)
             page.erase(0, 3);
         unsigned route = page.rfind("RTE1", 0) == 0 ? 1 : page.rfind("RTE2", 0) == 0 ? 2 : 0;
+        // Only compare the five visible left-hand fix identifiers on a
+        // recognized LEGS page. Predictions, scratchpad and coordinates are
+        // separate. Never reconstruct, inject or execute a route from this.
+        if (w == 24 && (page.rfind("RTE1LEGS", 0) == 0 || page.rfind("RTE2LEGS", 0) == 0 ||
+                        page.rfind("LEGS", 0) == 0)) {
+            string list;
+            int count = 0;
+            for (int row : {2, 4, 6, 8, 10}) {
+                const char *line = screen + row * w;
+                int start = 0;
+                while (start < 3 && (line[start] == ' ' || line[start] == '<' || line[start] == '>'))
+                    ++start;
+                int end = start;
+                while (end < 10 &&
+                       ((line[end] >= 'A' && line[end] <= 'Z') || (line[end] >= '0' && line[end] <= '9')))
+                    ++end;
+                if (end - start >= 2 && end - start <= 7 && (line[end] == ' ' || line[end] == 0)) {
+                    list.append(line + start, end - start);
+                    count++;
+                }
+                list += '|';
+            }
+            if (count)
+                fixes = checksum(list.data(), int(list.size()));
+            return;
+        }
         if (!route || page.find("LEGS") != string::npos || page.find("DATA") != string::npos)
             return;
         for (int i = 0; i < 12; i++) {
@@ -156,11 +170,12 @@ struct CduCheck {
         w.u8(power);
         w.u32(title);
         w.u32(scratch);
+        w.u32(fixes);
     }
     static CduCheck read(Reader &r) {
         auto power = r.u8();
         check(power <= 1 || power == unknown, "Invalid CDU status");
-        return {uint8_t(power), r.u32(), r.u32()};
+        return {uint8_t(power), r.u32(), r.u32(), r.u32()};
     }
     string compare(const CduCheck &p) const {
         if (power == unknown || p.power == unknown)
@@ -171,6 +186,8 @@ struct CduCheck {
             return {};
         if (title && p.title && title != p.title)
             return "PAGE";
+        if (fixes && p.fixes && fixes != p.fixes)
+            return "LEGS FIXES";
         if (scratch && p.scratch && scratch != p.scratch)
             return "SCRATCHPAD";
         return {};
@@ -346,6 +363,20 @@ inline std::vector<Datum> fields() {
     v.push_back({"FLAPS XP", ctrl + "flap_handle_request_ratio", ctrl + "flap_ratio", 0, 1, .005f, false});
     v.push_back({"SPOILER XP", ctrl + "speedbrake_ratio", "", -.5f, 1, .005f, false});
     v.push_back({"PARK BRAKE", ctrl + "parking_brake_ratio", "", 0, 1, .02f, false});
+    auto panel = [&](const string &name, float hi = 1, bool discrete = false, float lo = 0) {
+        if (auto selector = ffSelector(name)) {
+            lo = float(selector->first);
+            hi = float(selector->last);
+            discrete = true;
+        }
+        v.push_back({name, "1-sim/ckpt/" + name + "/stat", "", lo, hi, discrete ? 0.f : .002f, discrete});
+    };
+    auto overhead = [&](const string &name) {
+        // Direct-only controls include spring returns and guarded switches.
+        bool three = name == "apuSwitch" || name == "eecStartLeftSwitch" || name == "eecStartRightSwitch" ||
+                     name == "standbyPowerSwitch" || name == "indLightTestSwitch";
+        panel(name, three ? 2 : 1, name != "ckptTempSwitch");
+    };
     for (auto name : {"landingLightLeftSwitch",
                       "landingLightNoseSwitch",
                       "landingLightRightSwitch",
@@ -382,7 +413,7 @@ inline std::vector<Datum> fields() {
                       "fuelRightAftPumpSwitch",
                       "cutoffLeftLever",
                       "cutoffRightLever"})
-        v.push_back({name, string("1-sim/ckpt/") + name + "/stat", "", -1, 10, 0, true});
+        overhead(name);
     // Only use those selectors that the running FF build exposes. Skip
     // guarded emergency actions, services, account operations and local audio.
     for (auto name : {"adiruSwitch",
@@ -413,13 +444,13 @@ inline std::vector<Datum> fields() {
                       "xpndrLtcasRefSwitch",
                       "xpndrRtcasAirspaceSwitch",
                       "xpndrRtcasRefSwitch"}) {
-        v.push_back({name, string("1-sim/ckpt/") + name + "/stat", "", -1, 12, 0, true});
+        overhead(name);
     }
     for (auto side : {"cpt", "fo"}) {
         for (auto part : {"HsiModeSwitch", "HsiRangeSwitch", "HsiVorLSwitch", "HsiVorRSwitch",
                           "InbrdDspNormSwitch", "TimerRunSwitch", "TimerDateSwitch"}) {
             string base = string(side) + part;
-            v.push_back({base, "1-sim/ckpt/" + base + "/stat", "", -1, 12, 0, true});
+            panel(base, std::string_view(part) == "TimerRunSwitch" ? 3 : 1, true);
         }
         const bool right = string(side) == "fo";
         string suffix = right ? "copilot" : "pilot", label = right ? "FO " : "CAPT ";
@@ -428,9 +459,8 @@ inline std::vector<Datum> fields() {
         v.push_back(
             {label + "RA MIN", gauge + "radio_altimeter_bug_ft_" + suffix, "", -100, 5000, .1f, false});
         string efis = "sim/cockpit2/EFIS/";
-        v.push_back({label + "MAP MODE", efis + "map_mode" + (right ? "_copilot" : ""), "", 0, 10, 0, true});
-        v.push_back(
-            {label + "MAP RANGE", efis + "map_range" + (right ? "_copilot" : ""), "", 0, 12, 0, true});
+        v.push_back({label + "MAP MODE", efis + "map_mode" + (right ? "_copilot" : ""), "", 0, 4, 0, true});
+        v.push_back({label + "MAP RANGE", efis + "map_range" + (right ? "_copilot" : ""), "", 1, 6, 0, true});
     }
     for (auto name :
          {"domeLightRotary", "ovhdLightRotary", "glareshieldFloodRotary", "glareshieldPanelRotary",
@@ -438,16 +468,34 @@ inline std::vector<Datum> fields() {
           "lwrDspBrtSmallRotary", "uprDsplBrtRotary", "wxrFoTiltRotary", "wxrCptTiltRotary",
           "wxrFoGearRotary", "wxrCptGearRotary", "cptHsiBaroModeRotary", "foHsiBaroModeRotary",
           "cptHsiMinsModeRotary", "foHsiMinsModeRotary"}) {
-        v.push_back({name, string("1-sim/ckpt/") + name + "/stat", "", -360, 360, .002f, false});
+        panel(name, 360, false, -360);
     }
     for (auto side : {"cpt", "fo"}) {
         for (auto part : {"Flood", "Pnl", "InbdDspl", "OutbdDspl", "Wxr"}) {
             string base = string(side) + "FwdPanelBrt" + part + "Rotary";
-            v.push_back({base, "1-sim/ckpt/" + base + "/stat", "", -360, 360, .002f, false});
+            panel(base, 360, false, -360);
         }
     }
     v.push_back({"RUDDER TRIM", ctrl + "rudder_trim", "", -1, 1, .001f, false});
     v.push_back({"AILERON TRIM", ctrl + "aileron_trim", "", -1, 1, .001f, false});
+    for (auto name : ffPanelRotaries)
+        panel(name);
+    for (auto side : {"cpt", "fo"}) {
+        panel(string(side) + "HeaterFootRotary", 2, true);
+        panel(string(side) + "TimerSetSwitch", 2, true);
+        panel(string(side) + "MapLightPush", 1, true);
+    }
+    // The window tracks have different animation scales in XP11/12.
+    // Mirror only the lock handles, never an inferred window position.
+    for (auto name : {"windowHandleLeft", "windowHandleRight", "landAltPull", "cameraLtsSwitch"})
+        panel(name, 1, true);
+    for (auto name : {"leftMapLightX", "leftMapLightY", "rightMapLightX", "rightMapLightY", "leftVentX",
+                      "leftVentY", "rightVentX", "rightVentY", "lwrFwdTempSwitch", "lwrFwtTempSwitch"})
+        panel(name);
+    const string gauge = "sim/cockpit2/gauges/actuators/";
+    v.push_back({"STBY BARO", gauge + "barometer_setting_in_hg_stby", "", 22, 33, .0005f, false});
+    v.push_back({"CAPT BARO MIN", gauge + "baro_altimeter_bug_ft_pilot", "", -1000, 16000, .1f, false});
+    v.push_back({"FO BARO MIN", gauge + "baro_altimeter_bug_ft_copilot", "", -1000, 16000, .1f, false});
     for (auto name :
          {"beacon_on", "navigation_lights_on", "strobe_lights_on", "taxi_light_on", "fasten_seat_belts"})
         v.push_back({name, string("sim/cockpit2/switches/") + name, "", 0, 1, 0, true});
@@ -455,6 +503,7 @@ inline std::vector<Datum> fields() {
 }
 struct Action {
     string label, path, button;
+    bool groundHold = false;
 };
 inline int cduSlot(const string &label) {
     if (label.size() != 9 || label.compare(0, 4, "CDU ") || label[5] != ' ' || label[7] != 'K' ||
@@ -531,6 +580,27 @@ inline std::vector<Action> actions() {
     for (auto side : {"L", "R", "B"})
         for (auto key : {"Cvhf", "Lhf", "Lvhf", "Rhf", "Rvhf", "am", "off"})
             push(string("RAD ") + side + " " + key, string("rad") + side + key + "Button");
+    push("CAPT YOKE AP DISC", "leftYokeApDiscButton");
+    push("FO YOKE AP DISC", "rightYokeApDiscButton");
+    push("AIR COND RESET", "airCondReset");
+    auto rotaryPush = [&](string label, string name, string anim) {
+        v.push_back({label, "1-sim/command/" + name + "_push", "1-sim/ckpt/" + anim + "/anim"});
+    };
+    rotaryPush("MCP SPD INTV", "mcpSpdRotary", "mcpSpdPush");
+    rotaryPush("MCP ALT INTV", "mcpAltRotary", "mcpAltPush");
+    rotaryPush("STBY ALT STD", "stbyAltRotary", "stbyAltRotaryStd");
+    rotaryPush("STBY ASI PUSH", "stbyAsiRotary", "stbyAsiRotaryPush");
+    for (auto side : {"cpt", "fo"})
+        rotaryPush(string(side) + " CLOCK DATE", string(side) + "TimerDateSwitch",
+                   string(side) + "TimerDatePush");
+    ffStepPairs([&](const string &name, const char *kind, const string &, const string &) {
+        for (auto dir : {"+", "-"})
+            v.push_back({name + " " + dir, "1-sim/command/" + name + kind + dir, ""});
+    });
+    // Published FF hold commands only. Do not derive deployment from a
+    // transitional animation or from a negative throttle value.
+    v.push_back({"REV L IDLE", "1-sim/comm/thrustReverseHoldRegular1", "", true});
+    v.push_back({"REV R IDLE", "1-sim/comm/thrustReverseHoldRegular2", "", true});
     return v;
 }
 struct Register {
