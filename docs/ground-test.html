@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>CrewLink 777 · 双人地面测试</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff3f5;color:#122e42;font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}main{max-width:880px;margin:26px auto;padding:0 18px 60px}header{background:#112e43;color:white;padding:24px 26px;border-radius:16px 16px 0 0}small,.num{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:1.5px}small{color:#8ee5d5}h1{font-size:28px;line-height:1.32;margin:9px 0}h2{font-size:19px;margin:0 0 10px}p{margin:4px 0 10px}section{background:#fff;border-bottom:1px solid #d7e2e7;padding:19px 26px}.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}label{display:block;font-weight:600;font-size:14px}input,textarea,select,button{font:inherit;width:100%;min-width:0;border:1px solid #b1c1ca;border-radius:8px;padding:8px 11px;color:inherit;background:white;margin-top:5px}input,textarea,select{font-weight:400;font-size:15px}label,div{min-width:0}textarea{resize:vertical;display:block}input:focus,select:focus,textarea:focus,button:focus-visible{outline:3px solid #3db5a7;outline-offset:1px}.help{color:#50677a;font-size:14px}.preface{background:#e0f4ef;color:#0b564e;font-size:14px;padding:13px 26px}.step{display:grid;grid-template-columns:30px 1fr 116px;gap:8px 12px;padding:17px 0;border-top:1px solid #e3e9ee}.step select{margin:0;align-self:start}.step input{grid-column:2/-1;margin-top:0}.num{color:#097871;padding-top:4px}.step p{margin:3px 0 0}.line{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.line h2{margin:0}.line span{font-size:14px;color:#0a6c63}.steps{padding-bottom:4px}button{background:#12685f;color:white;border:0;font-weight:600;width:auto;padding:11px 17px;cursor:pointer}button+button{background:#e8efef;color:#184751}button:hover{filter:brightness(.94)}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}details{margin-top:14px}summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 ui-monospace,monospace;background:#f1f5f7;padding:13px;border-radius:8px}.note{color:#854d0a;font-weight:600}#last{border-radius:0 0 16px 16px}.sub{color:#d8e6ee}progress{width:100%;height:7px;accent-color:#148576;margin:10px 0 8px}#status{color:#14685e;font-size:14px}
+@media(max-width:620px){main{padding:0 10px 30px;margin-top:10px}header,section,.preface{padding:16px}.fields{grid-template-columns:1fr}.step{grid-template-columns:26px 1fr;gap:7px}.step select,.step input{grid-column:2}h1{font-size:24px}input,select,textarea{font-size:16px}}
+@media print{body{background:#fff;font-size:12px}header,main,section,.preface{color:#122e42;background:white;margin:0;padding:7px}.sub,small{color:inherit}button,.actions,details,progress,#status{display:none}.step{break-inside:avoid;padding:7px 0}input,textarea,select{font-size:12px}}
+</style>
+<main>
+<header><small>CREWLINK 777　/　XP12　·　GROUND TEST</small><h1>两台电脑，一次操纵权交接</h1><div class="sub">机长与副驾各运行一套 X-Plane 12。预计 20 分钟，安装时间另计。</div></header>
+<div class="preface">仅限模拟器地面测试。两人使用可信局域网或私人 VPN，xPilot 保持离线。浏览器副驾工作台只提供仪表，不能用来完成操纵权交接。</div>
+<section><h2>先核对两端环境</h2>
+<p class="help">目标版本为 0.17.0-alpha.1，协议 16。请填两台电脑实际加载的版本。FF 777 需同一机型和相同的六位版本号。没有同款 FF，可选双方都有的 XP12 原厂 C172，按实验兼容性单独记录。</p>
+<div class="fields">
+<label>测试日期<input id="day" type="date"></label>
+<label>本次机型<select id="plane"><option value="">请选择</option><option>FF 777-300ER (B77W)</option><option>FF 777-200ER (B772)</option><option>Laminar C172 Steam (experimental)</option><option>Laminar C172 G1000 (experimental)</option><option>Laminar SR22 (experimental)</option><option>Laminar RV-10 (experimental)</option><option>Laminar B738 (experimental)</option><option>Laminar BE58 (experimental)</option><option>Laminar A333 (experimental)</option><option>ToLiss A321 (partial)</option><option>Generic XP12</option></select></label>
+<label>机长系统 / XP12 版本 / 机模版本<input id="cap" placeholder="例如 macOS · XP12.x · FF 六位版本"></label>
+<label>副驾系统 / XP12 版本 / 机模版本<input id="fo" placeholder="例如 Windows · XP12.x · FF 六位版本"></label>
+<label>机长 CrewLink 已安装版本<input id="cv" placeholder="请核实后填写"></label>
+<label>副驾 CrewLink 已安装版本<input id="fv" placeholder="请核实后填写"></label>
+<label>网络类型<select id="network"><option value="">未记录</option><option>LAN</option><option>Private VPN</option></select></label>
+<label>测试轮次<select id="round"><option>首次测试</option><option>重复测试</option><option>修复后复测</option></select></label>
+</div><p class="note" id="notice" aria-live="polite"></p>
+</section>
+<section class="steps"><div class="line"><h2>地面检查</h2><span id="count"></span></div><progress max="6" value="0" id="meter" aria-label="完成记录的项目"></progress>
+<p class="help">双方停同一机位，拉好停机刹车，仪表通电，正常速度且不暂停。核对航资、天气和硬件位置。关闭推车联动和共享 FMC 键盘。需要日志时，在配对前从 Tools → Bug log 选择 Start local log。</p>
+<div id="checks"></div></section>
+<section id="last"><h2>留下可复现的结果</h2>
+<p class="help">发现异常时，两端点 Mark bug now。条件允许就再录 20 秒，然后 Stop and save。用安装包里的 CrewLink777-BugReport.html 查看标记附近的 40 秒。公开前去掉 IP、配对邀请、账号、航班号和本机路径。</p>
+<label>操作顺序、预期与实测<textarea id="notes" rows="3" placeholder="谁先做了什么？两边分别看到了什么？重复几次，出现几次？"></textarea></label>
+<label>上次 Issue 或修复链接（复测时填写）<input id="fix" placeholder="可留空"></label>
+<p class="help">记录只留在当前页面，刷新前请导出。导出只生成本地文本，未经检查不要直接贴到公开仓库。</p>
+<div class="actions"><button id="save">下载测试记录 .txt</button><button id="copy">复制 Markdown</button></div>
+<div role="status" id="status"></div>
+<details id="review"><summary>查看可粘贴到 GitHub 的记录</summary><pre id="out"></pre></details>
+</section></main>
+<script>
+const Q=id=>document.getElementById(id);
+const items=[
+['配对','机长用 Host & copy invite 或 Host via Tailscale 私下发送邀请。副驾在 5 分钟内选 Join from clipboard。核对两端都显示已连接。'],
+['开关同步','由副驾切换一次防撞灯，机长核对实际灯位。由机长恢复，副驾再核对。记录两个方向的结果。'],
+['交给副驾','副驾选 Request, give or return control。口头确认并对齐操纵器后，机长在 12 秒内用同一指令确认。核对两端均显示副驾操纵。'],
+['核对输入','保持飞机停稳，副驾小幅左右移动驾驶盘并回中，机长核对动作和方向。两端记录是否跳动、延迟或无响应。'],
+['机长收回','机长选 Captain take control，双方确认操纵者已变为机长。副驾再小幅移动并回中，机长端驾驶盘应不再随副驾移动。'],
+['断开与重连','选择 Disconnect，核对两端能各自操纵。保持停稳，用新邀请重连，重复一次灯光检查。']
+];
+const results=['未测试','通过','异常','受阻'];
+items.forEach(([name,desc],i)=>{
+ const row=document.createElement('div');row.className='step';
+ row.innerHTML='<div class="num">0'+(i+1)+'</div><div><strong>'+name+'</strong><p class="help">'+desc+'</p></div><select id="r'+i+'" aria-label="'+name+'结果">'+results.map(v=>'<option>'+v+'</option>').join('')+'</select><input id="n'+i+'" aria-label="'+name+'观察" placeholder="两端实际表现或卡住的地方">';
+ Q('checks').append(row);
+});
+const get=id=>Q(id).value.trim(), show=id=>get(id)||'未记录';
+function render(){
+ const a=get('cv').replace(/^v/i,''),b=get('fv').replace(/^v/i,'');
+ const msg=!a||!b?'两端版本还没核对。':a!==b?'版本不同，先统一版本再配对。':a!=='0.17.0-alpha.1'?'两端一致，但与本卡的目标版本不同，请按实际版本记录。':'';
+ Q('notice').textContent=msg;
+ const vals=items.map((_,i)=>get('r'+i)),sum=k=>vals.filter(v=>v===k).length;
+ Q('meter').value=items.length-sum('未测试');
+ Q('count').textContent=results.map(k=>k+' '+sum(k)).join('　');
+ const lines=['## CrewLink 777 · XP12 双机地面测试',show('day')+' / '+show('round')+' / '+show('plane'),'','- 机长　'+show('cap')+' · CrewLink '+show('cv'),'- 副驾　'+show('fo')+' · CrewLink '+show('fv'),'- 网络　'+show('network')];
+ if(msg)lines.push('- '+msg);
+ lines.push('','### 观察记录',Q('count').textContent,'');
+ items.forEach(([name],i)=>lines.push((i+1)+'. '+name+' ['+vals[i]+']　'+(get('n'+i)||'未填写观察')));
+ lines.push('','### 复现步骤与实际现象',show('notes'));
+ if(get('fix'))lines.push('','### 相关记录',get('fix'));
+ Q('out').textContent=lines.join('\n');
+ Q('status').textContent='';
+}
+document.addEventListener('input',render);
+document.addEventListener('change',render);
+Q('save').onclick=()=>{
+ render();const url=URL.createObjectURL(new Blob([Q('out').textContent],{type:'text/plain;charset=utf-8'}));
+ const a=document.createElement('a');a.href=url;a.download='CrewLink777-ground-'+(get('day')||'undated')+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ Q('status').textContent='已请求下载，请检查下载目录。';
+};
+Q('copy').onclick=async()=>{
+ render();try{await navigator.clipboard.writeText(Q('out').textContent);Q('status').textContent='已复制，发布前请检查内容。'}
+ catch{Q('review').open=true;const range=document.createRange();range.selectNodeContents(Q('out'));const s=window.getSelection();s.removeAllRanges();s.addRange(range);Q('status').textContent='请按 ⌘C 或 Ctrl+C 复制选中的记录。';}
+};
+render();
+</script>
+</html>

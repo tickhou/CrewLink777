@@ -16,12 +16,14 @@ struct Load {
     bool valid = false, parked = false, stationMode = false;
     float empty = 0, payload = 0, cg = 0, mac = -1;
     Slots tanks{}, stations{};
+    uint32_t layout = 0;
     void write(Writer &w) const {
         w.u8(valid);
         if (!valid)
             return;
         w.u8(parked);
         w.u8(stationMode);
+        w.u32(layout);
         for (auto v : {empty, payload, cg, mac})
             w.f(v);
         for (auto v : tanks)
@@ -42,6 +44,7 @@ struct Load {
             return x;
         x.parked = flag();
         x.stationMode = flag();
+        x.layout = r.u32();
         x.empty = r.f(75000, 230000);
         x.payload = r.f(0, 160000);
         x.cg = r.f(-5, 5);
@@ -74,6 +77,17 @@ struct Load {
 struct LoadLimits {
     float gross = 0;
     Slots tanks{}, stations{};
+    uint32_t layoutId() const {
+        if (!(gross > 0))
+            return 0;
+        // Equal totals can hide a different tank or station layout.
+        // Fingerprint capacities in tenths of a kg, in simulator slot order.
+        uint32_t id = 2166136261u;
+        for (auto slots : {&tanks, &stations})
+            for (float v : *slots)
+                id = (id ^ uint32_t(std::lround(v * 10))) * 16777619u;
+        return id ? id : 1;
+    }
     bool accepts(const Load &x, float total, bool perStation) const {
         if (!(gross > 0 && total <= gross && std::abs(x.cg) <= 3.0f))
             return false;

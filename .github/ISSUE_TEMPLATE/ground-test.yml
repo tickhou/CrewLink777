@@ -1,0 +1,51 @@
+name: Two-seat ground test
+description: Record one parked session on two computers. All results are welcome.
+title: "[Ground test] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Keep xPilot offline. Do not post addresses, invite codes, account names, raw logs, routes or aircraft files. Record browser-only runs separately.
+  - type: input
+    id: captain
+    attributes:
+      label: Captain setup
+      description: OS, simulator, aircraft build and CrewLink version
+    validations:
+      required: true
+  - type: input
+    id: fo
+    attributes:
+      label: First officer setup
+      description: OS, simulator, aircraft build and CrewLink version
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection
+      options:
+        - LAN
+        - Private VPN
+        - Other or blocked
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: What did each pilot see?
+      description: Describe each direction separately. Use untested if you skipped a step.
+      value: |
+        - Pairing — untested
+        - Light switch each way — untested
+        - Transfer to FO — untested
+        - FO input and return to center — untested
+        - Captain takeover — untested
+        - Disconnect, local input and reconnect — untested
+    validations:
+      required: true
+  - type: textarea
+    id: mismatch
+    attributes:
+      label: First unexpected change and recovery
+      description: Include the step, repeats and whether each pilot regained local control.

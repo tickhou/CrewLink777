@@ -9,7 +9,7 @@ namespace crew {
 inline std::vector<Action> laminarActions(const Identity &id) {
     const bool xp12 = id.xp == 12, boeing = id.model == "B738", airbus = id.model == "A333";
     const bool cessna = id.model == "C172", baron = id.model == "BE58", glass = id.glass();
-    if ((!xp12 && id.xp != 11) || (!boeing && !airbus && !cessna && !baron) || (airbus && !xp12))
+    if ((!xp12 && id.xp != 11) || (!boeing && !airbus && !cessna && !baron && !(xp12 && id.stockGlassSingle())) || (airbus && !xp12))
         return {};
 
     std::vector<Action> out;
@@ -38,6 +38,32 @@ inline std::vector<Action> laminarActions(const Identity &id) {
     const string ap = "sim/autopilot/", inst = "sim/instruments/", nav = "sim/radios/";
     const string elec = "sim/electrical/", ice = "sim/ice/", sys = "sim/systems/";
 
+    // Match only the selectors present in each stock XP12 cockpit. Radio
+    // tuning uses the existing state channel. Each seat keeps its own popups.
+    if (id.stockGlassSingle()) {
+        const bool rv = id.model == "RV10";
+        for (const string unit : {"1", "3"}) {
+            const string title = unit == "1" ? "PFD " : "MFD ";
+            const string base = "sim/GPS/g1000n" + unit + "_";
+            steps(title, base, {{"FMS INNER", "fms_inner"}, {"FMS OUTER", "fms_outer"}});
+            for (int n = 1; n <= 12; ++n)
+                add(title + "KEY " + std::to_string(n), base + "softkey" + std::to_string(n));
+            if (!rv && unit == "3") continue;
+            steps(title, base, {{"BARO", "baro"}, {"RANGE", "range"}});
+            keys(title, base, {{"CLR", "clr"}, {"DIRECT", "direct"}, {"CURSOR", "cursor"},
+                               {"ENT", "ent"}, {"FPL", "fpl"}, {"MENU", "menu"}, {"PROC", "proc"},
+                               {"PAN L", "pan_left"}, {"PAN R", "pan_right"},
+                               {"PAN UP", "pan_up"}, {"PAN DN", "pan_down"}});
+            if (rv) {
+                steps(title, base, {{"HDG", "hdg"}, {"ALT INNER", "alt_inner"},
+                                    {"ALT OUTER", "alt_outer"}, {"CRS", "crs"}});
+                keys(title, base, {{"HDG SYNC", "hdg_sync"}, {"CRS SYNC", "crs_sync"}});
+                if (unit == "1") add(title + "PAN", base + "pan_push");
+            }
+        }
+        add("DISPLAY BACKUP", "sim/GPS/G1000_display_reversion");
+        return out;
+    }
     if (boeing || airbus) {
         steps(boeing ? "MCP " : "FCU ", ap,
               {{"HDG", "heading"}, {"ALT", "altitude"}, {"SPD", "airspeed"}, {"V/S", "vertical_speed"}});
@@ -186,6 +212,32 @@ inline std::vector<Action> laminarActions(const Identity &id) {
         keys("", inst, {{"CHR", "chrono1_start_stop"}, {"CHR RST", "chrono1_reset"},
                         {"ET L", "elapsed2_cycle"}, {"ET R", "elapsed3_cycle"}, {"DATE", "timer_show_date"}});
         steps("", a + "clock/", {{"ET", "ET_run_stop_reset"}}, "_dn");
+    }
+    // Match only the selectors present in each stock XP12 cockpit. Radio
+    // tuning uses the existing state channel. Each seat keeps its own popups.
+    if (id.stockGlassSingle()) {
+        const bool rv = id.model == "RV10";
+        for (const string unit : {"1", "3"}) {
+            const string title = unit == "1" ? "PFD " : "MFD ";
+            const string base = "sim/GPS/g1000n" + unit + "_";
+            steps(title, base, {{"FMS INNER", "fms_inner"}, {"FMS OUTER", "fms_outer"}});
+            for (int n = 1; n <= 12; ++n)
+                add(title + "KEY " + std::to_string(n), base + "softkey" + std::to_string(n));
+            if (!rv && unit == "3") continue;
+            steps(title, base, {{"BARO", "baro"}, {"RANGE", "range"}});
+            keys(title, base, {{"CLR", "clr"}, {"DIRECT", "direct"}, {"CURSOR", "cursor"},
+                               {"ENT", "ent"}, {"FPL", "fpl"}, {"MENU", "menu"}, {"PROC", "proc"},
+                               {"PAN L", "pan_left"}, {"PAN R", "pan_right"},
+                               {"PAN UP", "pan_up"}, {"PAN DN", "pan_down"}});
+            if (rv) {
+                steps(title, base, {{"HDG", "hdg"}, {"ALT INNER", "alt_inner"},
+                                    {"ALT OUTER", "alt_outer"}, {"CRS", "crs"}});
+                keys(title, base, {{"HDG SYNC", "hdg_sync"}, {"CRS SYNC", "crs_sync"}});
+                if (unit == "1") add(title + "PAN", base + "pan_push");
+            }
+        }
+        add("DISPLAY BACKUP", "sim/GPS/G1000_display_reversion");
+        return out;
     }
     if (boeing || airbus) {
         steps("", sys, {{"WIPER L", "wipers"}}, "_dn");

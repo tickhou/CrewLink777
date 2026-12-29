@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>CrewLink 777 · 日志回看</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:38px 24px 58px;max-width:1100px;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;color:#19293c;background:#f2f5f9;font-variant-numeric:tabular-nums}
+header,.bar,.numbers,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}
+small,.muted,p{color:#536982}small{font-size:13px}h1{font-size:30px;letter-spacing:-.03em;margin:9px 0 0}p{margin:6px 0 16px}
+em{font-style:normal;color:#09785e;background:#e0f5ed;font-size:13px;padding:5px 11px;border-radius:20px}
+.card{background:white;border:1px solid #dde4ec;border-radius:18px;padding:20px 22px;margin:18px 0;box-shadow:0 3px 9px #19293c05}
+button,select{appearance:none;border:0;padding:10px 15px;border-radius:10px;background:#edf2fb;color:#095ebd;font:inherit;cursor:pointer}button:hover{filter:brightness(.96)}button:disabled{opacity:.45;cursor:default}button.primary{background:#0965d9;color:#fff}
+select{border:1px solid #ccd6e4;color:#203b5a;background:white;max-width:100%}.bar{justify-content:space-between}
+input[hidden],[hidden]{display:none!important}.numbers{align-items:stretch}.numbers>div{flex:1;min-width:220px;border-radius:13px;background:#f5f8fc;padding:14px;margin:4px 0}.numbers b{font-size:17px;display:block}.numbers strong{color:#0b63c9;font-weight:650}
+.notice{margin:10px 0;color:#9a5208}#error{white-space:pre-wrap;color:#9c301c}#plot{width:100%;height:123px;display:block;margin:10px 0;cursor:crosshair}#chartLabel{font-size:13px}
+.scroll{overflow-x:auto;border-radius:10px;margin:14px 0}table{width:100%;min-width:765px;border-collapse:collapse;font-size:14px;text-align:left}thead{background:#ebf0f7;color:#42607c}
+th,td{padding:9px 10px;border-bottom:1px solid #edf0f4}tr.mark{background:#fff1d6;font-weight:600}tr.issue td:last-child{color:#9a5208}td:not(:last-child){white-space:nowrap}#summary{font-size:14px;color:#3c536d}
+code{font-size:14px;background:#eff3f9;border-radius:5px;padding:2px 4px;color:#294462}
+@media(max-width:640px){body{padding:18px 12px}.card{padding:14px}h1{font-size:25px}button,select{font-size:14px}}
+</style>
+<header><strong>CREWLINK 777　 /　BUG RECORDER</strong><em>本地读取 · 无需联网</em></header>
+<h1>回看同步问题</h1>
+<p>打开一份日志，或同时选中机长和副驾驶的两份日志，按两台电脑各自的 UTC 时间对照。</p>
+<div class="card">
+<section>
+<input type="file" id="files" accept=".log" multiple hidden>
+<button class="primary" id="choose">选择日志</button><span>在 X-Plane 的 <code>Output/CrewLink777</code> 里选 <code>CL777-*.log</code></span>
+</section>
+<div id="error" role="alert"></div>
+<div id="help"><p style="margin:18px 0 0">还没有日志时，打开插件菜单的 <b>Bug recorder</b>，按 <b>Start local log</b>。遇到问题按 <b>Mark bug now</b>。停止录制后再回到这里。</p></div>
+</div>
+<main id="review" hidden>
+<div class="card">
+<div class="numbers" id="cards"></div>
+<div id="notice" class="notice"></div>
+<div class="bar"><b>网络往返延迟</b><span id="chartLabel" class="muted"></span></div>
+<canvas id="plot" aria-label="按时间排列的网络往返延迟，金色竖线标注问题"></canvas>
+<small>点击曲线查看该时刻前后各 20 秒。图中只显示已配对的采样值，跨电脑对照受系统时钟误差影响。</small>
+</div>
+<div class="card">
+<section><select id="focus" aria-label="选择标记"></select><button id="reset">全部记录</button><button class="primary" id="save">导出所选时段</button></section>
+<p id="summary"></p>
+<div class="scroll"><table><thead><tr><th>UTC</th><th>座位</th><th>链路 / RTT</th><th>操纵 / PTT</th><th>事件及提示</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="bar"><button id="back">上一页</button><small id="count"></small><button id="next">下一页</button></div>
+</div>
+<small>右侧 PERF INIT 表示同一台右侧 CDU 的可见性能数据有差异。按键动画未确认并不能单独证明按键失效。导出时仅保留选中的诊断记录和版本信息，请先看过再分享。</small>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const colors=["#1666cf","#128276"];
+const known={live:"在线",stale:"延迟过高",offline:"离线",waiting:"等待加入",pairing:"配对中",paused_local:"本地暂停",paused_peer:"对方暂停"};
+const reasons={timeout:"超时",disconnect:"主动断开",shutdown:"插件关闭",peer_closed:"对方连接关闭",user_stop:"手动停止",size_limit:"达到大小限制",incompatible:"版本或机型不匹配",delay:"网络延迟",aircraft_change:"机型变化",cancel:"取消配对",pairing_input:"检查邀请",bind_failed:"监听失败",unreachable:"无法到达机长端",xpilot_guard:"xPilot 保护",capture_error:"采样异常"};
+const titles={START:"开始记录",MARK:"问题标记",CHANGE:"状态变化",SAMPLE:"采样",STOP:"结束",PAIR_ERROR:"配对错误",STATE_ERROR:"情境错误",PLAN_ERROR:"航路错误",CONTROL_ERROR:"操作错误"};
+const labels={ident:"IDENT",dep_arr:"DEP ARR",vnav:"VNAV",takeoff:"TAKEOFF",fix_info:"FIX INFO",hold:"HOLD",thrust_lim:"THRUST LIM",approach_ref:"APPROACH REF",page:"页面",legs:"LEGS 航点",limits:"LEGS 限制",perf_init:"PERF INIT",route:"RTE",power:"供电",scratchpad:"输入栏",different:"数据",partial:"数据不完整"};
+const parsed=s=>Object.fromEntries(s.split(" ").map(x=>x.split("=")).filter(x=>x.length===2));
+const stamp=ms=>new Date(ms).toISOString().slice(11,23);
+const el=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n};
+let logs=[],records=[],visible=[],page=0,at=null,span=1,offset=0,selection=0;
+function parse(text,index){
+ if(!text.startsWith("CrewLink777 buglog=1 "))throw Error("请打开 CrewLink 777 生成的 .log 诊断文件。");
+ let count=0;for(let i=0;i<text.length;i++)if(text.charCodeAt(i)===10&&++count>100000)throw Error("记录行数超过限制。");
+ const lines=text.split(/\r?\n/),header=lines.shift(),meta=parsed(header);
+ if(!/^CrewLink777 buglog=1 /.test(header)||!/^\d{13}$/.test(meta.utc_ms)||header.length>240||!/^\d{8}-\d{6}Z$/.test(meta.utc))throw Error("请选择当前版本生成的 .log 文件。");
+ const result={index,header,meta,list:[],marks:[],max:0,jitter:0,seat:"-",end:null,bad:0};
+ let last=-1;
+ for(const raw of lines){
+  if(!raw||raw.startsWith("#"))continue;
+  if(raw.length>1100||!/^[a-zA-Z0-9_ /.=+-]+$/.test(raw)){result.bad++;continue}
+  const d=parsed(raw);
+  if(raw.startsWith("END ")){result.end=d;continue}
+  if(!/^\d{1,10}$/.test(d.t_ms)||+d.t_ms<last||!Object.hasOwn(titles,d.event)||!["FO","CAPT","-"].includes(d.seat)||
+     !Object.hasOwn(known,d.link)||!/^\d{1,10}$/.test(d.rtt_ms)||!/^\d{1,10}$/.test(d.jitter_ms)||!d.no_motion){result.bad++;continue}
+  last=+d.t_ms;
+  const record={time:+meta.utc_ms+last,index,raw,rtt:+d.rtt_ms,live:["live","stale"].includes(d.link)};
+  if(d.seat!=="-")result.seat=d.seat;
+  if(d.event==="MARK")result.marks.push({time:record.time,id:d.marker});
+  result.max=Math.max(result.max,record.rtt);
+  result.jitter=Math.max(result.jitter,+d.jitter_ms);
+  result.list.push(record);
+ }
+ if(!result.list.length)throw Error("文件里没有可读的采样记录。请确认已开始录制。");
+ return result;
+}
+function describe(d){
+ const text=[titles[d.event]+(d.event==="MARK"?" #"+d.marker:"")];
+ for(const [key,side] of [["cdu_l","左侧"],["cdu_r","右侧"],["cdu_c","中央"]]){
+  if(Object.hasOwn(labels,d[key]))text.push(side+" "+labels[d[key]]);
+ }
+ if(d.mcp!=="-")text.push("MCP "+d.mcp);
+ if(d.load==="1")text.push("配载提示");
+ if(+d.ff_ind>0)text.push("FF 损伤、警示灯或断路器差异 "+d.ff_ind+" 项");
+ if(+d.saved_diff>0)text.push("CLCHECK 故障记录不同");
+ if(+d.rte_diff>0)text.push("已查看的 RTE 或 LEGS 页面有差异");
+ if(+d.afds_diff>0)text.push("XP 自动飞行读数差异 "+d.afds_diff+" 项");
+ if(+d.key_diff>0)text.push("xPilot 与 CrewLink 发话键状态不同");
+ if(+d.door_diff>0)text.push("XP 舱门开关差异 "+d.door_diff);
+ if(+d.xp_diff>0){
+  const groups=["电气","APU / 液压","燃油","座舱增压 / 空调","发动机","发动机 / 起落架","自动驾驶","襟翼 / 防冰"];
+  const group=groups[Math.floor((+d.xp_first-1)/12)];
+  text.push("XP 仪表差异 "+d.xp_diff+" 项"+(group?"（"+group+"）":""));
+ }
+ for(const [key,name] of [["ramp_diff","地勤"],["anim_diff","动画"],["panel_diff","顶板"],["damage_diff","损伤"],["cb_diff","断路器"]]){
+  if(+d[key]>0)text.push(name+"差异 "+d[key]);
+ }
+ const bridge=["未启用","待机","已停稳","选择中","就绪","靠接中","已靠接","撤离中","没有廊桥","无数据"];
+ const tug=f=>!(f&1)?"无数据":f&2?(f&32?"结束中":f&4?"已连接":"启动中"):f&64?"就绪":f&8?"跟随":"待机";
+ if(d.bp!==undefined&&d.bp_peer!==undefined&&(+d.bp&6)!==(+d.bp_peer&6))
+  text.push("推车 本机 "+tug(+d.bp)+" / 对方 "+tug(+d.bp_peer));
+ if(+d.jw>=0&&+d.jw<=9&&+d.jw_peer>=0&&+d.jw_peer<=9&&d.jw!==d.jw_peer)
+  text.push("廊桥 本机 "+bridge[+d.jw]+" / 对方 "+bridge[+d.jw_peer]);
+ if(d.systems==="1"&&text.length===1)text.push("系统差异");
+ if(d.alert==="1"&&text.length===1)text.push("驾驶舱提示");
+ if(+d.blocked)text.push("已拦截 "+d.blocked+" 次，最近 "+d.last_skip);
+ if(+d.no_command)text.push("无执行接口 "+d.no_command);
+ if(d.event.endsWith("_ERROR"))text.push("请核对两端同一时刻的操作");
+ return text;
+}
+function plot(){
+ const c=$("plot"),w=c.clientWidth,h=123,k=window.devicePixelRatio||1;c.width=w*k;c.height=h*k;
+ const ctx=c.getContext("2d");ctx.scale(k,k);
+ const peak=Math.max(100,...logs.map(l=>l.max)),x=t=>4+(t-offset)/span*(w-8);
+ for(let j=0;j<3;j++){ctx.fillStyle="#d8e2ee";ctx.fillRect(0,9+j*51,w,1)}
+ if(at!==null){ctx.fillStyle="#e4eefb";ctx.fillRect(x(at-20000),0,x(at+20000)-x(at-20000),h)}
+ for(const log of logs){
+  ctx.strokeStyle=colors[log.index];ctx.lineWidth=2;ctx.beginPath();let prior=-1;
+  for(const r of log.list){
+   if(!r.live){prior=-1;continue}
+   const y=111-r.rtt/peak*102;
+   if(prior<0||r.time-prior>5000)ctx.moveTo(x(r.time),y);else ctx.lineTo(x(r.time),y);
+   prior=r.time;
+  }ctx.stroke();
+  ctx.fillStyle="#d68300";for(const m of log.marks)ctx.fillRect(x(m.time)-1,0,2,h);
+ }
+ $("chartLabel").textContent=stamp(offset)+" – "+stamp(offset+span)+" UTC  ·  0–"+peak+" ms";
+}
+function render(){
+ const items=visible.slice(page*60,page*60+60);
+ $("rows").replaceChildren();
+ for(const r of items){
+  const d=parsed(r.raw),msg=describe(d),tr=document.createElement("tr");
+  tr.className=d.event==="MARK"?"mark":msg.length>1||d.event.endsWith("_ERROR")?"issue":"";
+  const seat=el("td",String.fromCharCode(65+r.index)+" · "+d.seat);seat.style.color=colors[r.index];
+  tr.append(el("td",stamp(r.time)),seat,el("td",known[d.link]+" / "+r.rtt+" ms"),el("td",d.pf+" / "+d.ptt),el("td",msg.join(" · ")));
+  $("rows").append(tr);
+ }
+ $("count").textContent=visible.length+" 条记录　"+(page+1)+" / "+Math.max(1,Math.ceil(visible.length/60));
+ $("back").disabled=page===0;$("next").disabled=(page+1)*60>=visible.length;$("save").disabled=!visible.length;
+}
+function focusTime(t){
+ at=t;visible=t===null?records:records.filter(r=>Math.abs(r.time-t)<=20000);page=0;
+ if(t!==null){const index=visible.findIndex(r=>r.time>=t);if(index>=0)page=Math.floor(index/60)}
+ $("summary").textContent=t===null?"显示全部记录。拦截数为当时的累计次数。":stamp(t)+" UTC 前后各 20 秒。两份日志按各自的电脑时钟排列。";
+ plot();render();
+}
+function review(sources){
+ logs=sources;records=logs.flatMap(l=>l.list).sort((a,b)=>a.time-b.time);
+ offset=records[0].time;span=Math.max(1,records.at(-1).time-offset);
+ $("cards").replaceChildren();$("focus").replaceChildren(new Option("跳到问题标记",""));
+ const alerts=[];
+ for(const l of logs){
+  const name=String.fromCharCode(65+l.index)+" · "+l.seat,card=el("div",""),b=el("b",name+"　"+l.meta.platform);
+  b.style.color=colors[l.index];const last=parsed(l.list.at(-1).raw),end=l.end;
+  card.append(b,el("small","CrewLink "+l.meta.plugin+"　XP "+l.meta.xp_build+"　"+last.model+"　"+l.meta.utc.slice(0,8)),
+  el("div","最高 RTT "+l.max+" ms　抖动峰值 "+l.jitter+" ms"),el("div","标记 "+l.marks.length+"　拦截 "+last.blocked+"　回读警告 "+last.readback),
+  el("small",end?"结束原因　"+(Object.hasOwn(reasons,end.reason)?reasons[end.reason]:end.reason):"没有结束行，可能是未停止或意外中断"));
+  $("cards").append(card);
+  if(l.bad||+end?.dropped)alerts.push(name+" 有跳过或不完整的记录。");
+  for(const m of l.marks)$("focus").add(new Option(name+"　#"+m.id+"　"+stamp(m.time),String(m.time)));
+ }
+ if(logs.length===2&&Math.max(...logs.map(l=>l.list[0].time))>Math.min(...logs.map(l=>l.list.at(-1).time)))alerts.push("这两份记录没有重叠时段，请检查航班和电脑时间。");
+ $("notice").textContent=alerts.join(" ");$("help").hidden=true;$("review").hidden=false;
+ $("focus").disabled=$("focus").length===1;
+ if(!$("focus").disabled)$("focus").selectedIndex=1;
+ focusTime($("focus").value?Number($("focus").value):null);
+}
+async function openLogs(files){
+ const id=++selection;
+ $("error").textContent="";$("review").hidden=true;$("help").hidden=false;
+ try{
+  if(!files.length||files.length>2||files.some(f=>f.size>33554432))throw Error("一次选择一到两份日志，每份最多 32 MiB。");
+  const result=[];
+  for(const f of files)result.push(parse(await f.text(),result.length));
+  if(id===selection)review(result);
+ }catch(e){if(id===selection)$("error").textContent=e.message||"读取失败，请检查日志格式。"}
+}
+function excerpt(){
+ const out=["CrewLink777 diagnostic excerpt · times relative to each log start"];
+ for(const l of logs){
+  const rows=visible.filter(r=>r.index===l.index);if(!rows.length)continue;
+  out.push(l.header);for(const row of rows)out.push(row.raw);
+  if(l.end&&rows.at(-1)===l.list.at(-1))out.push("END reason="+l.end.reason+" dropped="+l.end.dropped);
+ }
+ return out.join("\n")+"\n";
+}
+$("choose").onclick=()=>$("files").click();
+$("files").onchange=e=>{const list=Array.from(e.target.files);e.target.value="";if(list.length)openLogs(list)};
+$("focus").onchange=e=>focusTime(e.target.value?Number(e.target.value):null);
+$("reset").onclick=()=>{$("focus").value="";focusTime(null)};
+$("plot").onclick=e=>{$("focus").value="";focusTime(offset+span*Math.max(0,Math.min(1,(e.offsetX-4)/($("plot").clientWidth-8))))};
+$("back").onclick=()=>{page--;render()};$("next").onclick=()=>{page++;render()};
+$("save").onclick=()=>{
+ const a=el("a","");a.href=URL.createObjectURL(new Blob([excerpt()],{type:"text/plain;charset=utf-8"}));
+ a.download="CrewLink777-report.txt";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+};
+window.onresize=()=>{if(!$("review").hidden)plot()};
+</script></html>

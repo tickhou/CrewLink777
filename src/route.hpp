@@ -186,14 +186,20 @@ struct Route {
     }
 };
 struct Transfer {
+    static constexpr double interval = 4.;
+    static constexpr double arrivalSlack = .5;
     Route plan;
     string buffer, notice;
     size_t sent = 0;
     unsigned total = 0;
     bool sending = false, ack = false, confirmed = false;
     double last = -10;
-    void offer(Route route, double t) {
-        check(route.ready() && !sending && t - last >= 4, "Wait before sharing another route");
+    void offer(Route route, double t, const fs::path &saveTo = {}) {
+        check(route.ready() && !sending && t - last >= interval, "Wait before sharing another route");
+        // Refuse a premature share before creating any local CO ROUTE file.
+        // A failed save also leaves the previous offer intact.
+        if (!saveTo.empty())
+            route.save(saveTo);
         plan = std::move(route);
         sent = 0;
         sending = true;
@@ -240,11 +246,14 @@ struct Transfer {
         check(size > 0 && size <= Route::maxBytes && offset < size && offset == buffer.size(),
               "Invalid route size");
         if (!offset) {
-            check(t - last >= 4, "Route rate exceeded");
+            // Only arrival time is known here. Let a faster second delivery
+            // borrow a bounded amount of time, without granting it every turn.
+            const double next = last + interval;
+            check(t + arrivalSlack >= next, "Route rate exceeded");
             total = size;
             plan = {};
             ack = confirmed = false;
-            last = t;
+            last = std::max(t, next);
         }
         check(size == total, "Route length changed");
         auto chunk = r.bytes(std::min(1024u, total - offset));

@@ -2,23 +2,25 @@
 #include "link.hpp"
 
 namespace crew {
+inline constexpr char invitePrefix[] = "CL777-16 ";
 inline string invitation(const string &ip, const string &code) {
     address(ip);
     check(validCode(code), "Bad invite");
-    return "CL777-8 " + ip + " " + code;
+    return invitePrefix + ip + " " + code;
 }
 inline std::pair<string, string> parseInvite(string text) {
     check(text.size() < 66, "Invalid invite");
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
         text.pop_back();
-    auto split = text.find(' ', 8);
-    check(text.rfind("CL777-8 ", 0) == 0 && split != string::npos && text.find('\0') == string::npos,
+    constexpr auto start = sizeof(invitePrefix) - 1;
+    auto split = text.find(' ', start);
+    check(text.rfind(invitePrefix, 0) == 0 && split != string::npos && text.find('\0') == string::npos,
           "Copy a CrewLink 777 invitation first");
-    auto ip = text.substr(8, split - 8), code = text.substr(split + 1);
+    auto ip = text.substr(start, split - start), code = text.substr(split + 1);
     check(invitation(ip, code) == text, "Bad invite");
     return {ip, code};
 }
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(CREW_MOCK_CLIPBOARD)
 inline bool copyInvitation(const string &text) {
     auto data = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t));
     if (!data)

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src http:; script-src 'sha256-@SCRIPT_HASH@'; style-src 'unsafe-inline'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>CrewLink 777 · 副駕工作台</title>
+<style>@STYLE@</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+  <linearGradient id="ocean" x2=".38" y2="1"><stop stop-color="#50baff"/><stop offset=".55" stop-color="#197eff"/><stop offset="1" stop-color="#0950cb"/></linearGradient>
+  <symbol id="logo" viewBox="0 0 48 48">
+    <rect x=".6" y=".6" width="46.8" height="46.8" rx="13" fill="url(#ocean)" stroke="#ffffff" stroke-opacity=".36" stroke-width="1.2"/>
+    <g transform="rotate(36 24 24)" fill="white"><path d="M24 4c-1.56 0-2.45 3.09-2.45 6.54l-.12 7.24L6 27.1v3.1l15.46-4.54.83 10L16.4 39v2.3l7.6-1.59 7.6 1.59V39l-5.89-3.34.83-10L42 30.2v-3.1l-15.43-9.32-.12-7.24C26.45 7.09 25.56 4 24 4Z"/></g>
+  </symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2.4"/></symbol>
+  <symbol id="question" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.2"/><path d="M9 9c0-3.6 6-3.5 6 0 0 2.7-3 2.2-3 5m0 3v.1"/></symbol>
+  <symbol id="information" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M11 11h1v5m-1.3 0h2.7M12 7.7v.1"/></symbol>
+  <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-7 7 7-7 7"/></symbol>
+  <symbol id="padlock" viewBox="0 0 24 24"><rect x="5" y="10.2" width="14" height="10.6" rx="2.1"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v1.8"/></symbol>
+  <symbol id="unlocked" viewBox="0 0 24 24"><rect x="5" y="10.2" width="14" height="10.6" rx="2.1"/><path d="M8 10V7a4 4 0 0 1 8 0m-4 8v1.8"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="M9 15l6-6m-5.5 1.3-1.2 0a4.4 4.4 0 0 0-2.9 1.2L4 13a4.9 4.9 0 1 0 7 7l1.5-1.5a4.5 4.5 0 0 0 1.2-4m-4-5a4.7 4.7 0 0 1 1.2-4L13 3.6a4.9 4.9 0 0 1 7 7l-1.5 1.5a4.5 4.5 0 0 1-4 1.2"/></symbol>
+  <symbol id="launch" viewBox="0 0 24 24"><path d="M13 4h7v7M20 4 10 14M9 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="reload" viewBox="0 0 24 24"><path d="M19.5 10a7.8 7.8 0 1 0 0 4M20 4v6h-6"/></symbol>
+  <symbol id="power" viewBox="0 0 24 24"><path d="M12 3v9M7 5.5a8.7 8.7 0 1 0 10 0"/></symbol>
+  <symbol id="photo" viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V9q0-2 2-2z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="single" viewBox="0 0 24 20"><rect x="2" y="2.5" width="20" height="15" rx="3"/></symbol>
+  <symbol id="duo" viewBox="0 0 24 20"><use href="#single"/><path d="M12 3v14"/></symbol>
+  <symbol id="flight" viewBox="0 0 24 20"><use href="#single"/><path d="M9 3v14m6-14v14"/></symbol>
+  <symbol id="display" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14.5" rx="2.8"/><path d="M9 21h6M12 19v2"/></symbol>
+  <symbol id="alert" viewBox="0 0 24 24"><path d="M10.5 4a1.7 1.7 0 0 1 3 0l8 14a1.7 1.7 0 0 1-1.5 2.5H4A1.7 1.7 0 0 1 2.5 18Z M12 9v4m0 3.5v.1"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
+  <symbol id="shrink" viewBox="0 0 24 24"><path d="M10 4v6H4m16 0h-6V4m0 16v-6h6M4 14h6v6"/></symbol>
+  <!-- Original cockpit layout drawings. All three use the same display and CDU outlines. -->
+  <g id="cdu-picture">
+    <rect class="bodyfill" x=".75" y=".75" width="24.5" height="32.5" rx="3.4"/>
+    <rect x="4.8" y="4.5" width="16.4" height="12" rx="1.2"/>
+    <path d="M8 8h5m-5 4h9M5 20h16M6 24h14M6 28h14" stroke-dasharray="1.3 2.9"/>
+    <path d="M3 8v5m20-5v5" stroke-width="1.2" stroke-dasharray=".6 2"/>
+  </g>
+  <g id="nd-picture">
+    <rect class="bodyfill" x=".75" y=".75" width="25.5" height="27.5" rx="3.4"/>
+    <path d="M4 13a11.2 11.2 0 0 1 19 0m-16 3a7.2 7.2 0 0 1 13 0M13.5 6v2m0 11 2 3.8-2-1-2 1Zm0-3 4-5"/>
+  </g>
+  <g id="pfd-picture">
+    <rect class="bodyfill" x=".75" y=".75" width="25.5" height="27.5" rx="3.4"/>
+    <circle cx="13.5" cy="14.5" r="7.1"/><path d="M6.4 14.5h14.2M4 9v11m19-11v11m-11.5-8.5h4m-4 6h4"/>
+  </g>
+  <g id="engines-picture">
+    <rect class="bodyfill" x=".75" y=".75" width="25.5" height="27.5" rx="3.4"/>
+    <path d="M4.5 10a3.8 3.8 0 1 0 3.8-3.8M15 10a3.8 3.8 0 1 0 3.8-3.8M8 10l2-2m8.6 2 2-2M5 19h6m5 0h6M5 23h6m5 0h6"/>
+  </g>
+  <symbol id="ill-flight" viewBox="0 0 92 38"><use href="#nd-picture" x="2" y="4.5"/><use href="#pfd-picture" x="33" y="4.5"/><use href="#cdu-picture" x="64" y="2"/></symbol>
+  <symbol id="ill-duo" viewBox="0 0 92 38"><use href="#engines-picture" x="17" y="4.5"/><use href="#cdu-picture" x="49" y="2"/></symbol>
+  <symbol id="ill-single" viewBox="0 0 92 38"><use href="#cdu-picture" x="33" y="2"/></symbol>
+</defs></svg>
+<main id="entry" data-scene="sunset">
+  <div id="landscape" aria-hidden="true"></div>
+  <div class="masthead">
+    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg>CrewLink <span>777</span></div>
+    <div class="mast-tools">
+      <div class="utc"><svg class="glyph"><use href="#clock"/></svg><time id="zulu"></time> UTC</div>
+      <button type="button" id="how" class="round" aria-label="連線說明" title="連線說明"><svg class="glyph"><use href="#question"/></svg></button>
+    </div>
+  </div>
+  <div class="workspace">
+    <form id="join" autocomplete="off">
+      <div class="eyebrow"><span></span> FIRST OFFICER</div>
+      <h1>副駕工作台</h1>
+      <p class="sub">連接機長的 FF 777，共用原廠儀表與 CDU。</p>
+      <div class="fields">
+        <label>機長私網 IP 或右 CDU 網址
+          <span class="input"><svg class="glyph"><use href="#link"/></svg><input id="address" maxlength="80" placeholder="192.168.1.20" autocapitalize="none" spellcheck="false" autocomplete="off" required aria-describedby="target"></span>
+        </label>
+        <label>FF 起始埠<span class="input"><input id="base" value="18387" inputmode="numeric" maxlength="5" autocomplete="off" required></span></label>
+      </div>
+      <div id="hints">
+        <p id="target" aria-live="polite">請使用區域網路或私人 VPN。</p>
+        <button type="button" id="locate" class="plain">如何取得？</button>
+      </div>
+      <fieldset id="layouts">
+        <legend>開啟時的版面</legend>
+        <div class="choices">
+          <label><input type="radio" name="view" value="flight" checked><span><svg class="drawing"><use href="#ill-flight"/></svg>飛行儀表</span></label>
+          <label><input type="radio" name="view" value="duo"><span><svg class="drawing"><use href="#ill-duo"/></svg>雙螢幕</span></label>
+          <label><input type="radio" name="view" value="single"><span><svg class="drawing"><use href="#ill-single"/></svg>單一儀表</span></label>
+        </div>
+      </fieldset>
+      <button id="enter" type="submit" class="primary">開啟副駕工作台<svg class="glyph"><use href="#arrow"/></svg></button>
+      <p class="privacy"><svg class="glyph"><use href="#padlock"/></svg>預設僅檢視，解鎖後可直接操作機長的飛機。</p>
+    </form>
+  </div>
+  <div class="gallery">
+    <div class="caption">
+      <button type="button" id="credits" title="攝影與授權" aria-label="攝影與授權"><svg class="glyph"><use href="#photo"/></svg></button>
+      <div aria-live="polite"><strong id="subject"></strong><span id="location"></span></div>
+    </div>
+    <div id="photos" role="group" aria-label="選擇背景照片">
+      <button type="button" data-pic="sunset" aria-pressed="true" aria-label="莫斯科黃昏"><img alt="" src="@SUNSET@"></button>
+      <button type="button" data-pic="flightdeck" aria-pressed="false" aria-label="777 副駕座艙"><img alt="" src="@FLIGHTDECK@"></button>
+      <button type="button" data-pic="perth" aria-pressed="false" aria-label="珀斯夜景"><img alt="" src="@PERTH@"></button>
+    </div>
+  </div>
+</main>
+<dialog id="guide" class="sheet" aria-labelledby="guide-title">
+  <button type="button" class="dismiss" aria-label="關閉說明"><svg class="glyph"><use href="#close"/></svg></button>
+  <div class="eyebrow">CREWLINK 777</div><h2 id="guide-title">取得機長的連線位址</h2>
+  <ol class="steps">
+    <li><strong>機長開啟 FF 777</strong>讓儀表通電。Mac 上可執行 <bdi>FO-Address-Mac.command</bdi>，把適用的右 CDU 網址私下傳給副駕。</li>
+    <li><strong>副駕貼上右 CDU 網址</strong>同一 Wi-Fi 用機長的區網位址，跨地區用可互通的私人 VPN。若只輸入 IP，請填機長機模的起始埠，預設為 18387。請勿輸入配對碼、密碼或序號。</li>
+    <li><strong>先核對畫面再解鎖</strong>請機長切換右 CDU 頁面，兩人確認顯示一致。取得機長同意後再解鎖。原廠網頁的 EXEC 等操作會直接影響飛機。</li>
+  </ol>
+  <p class="fine">儀表使用原廠 HTTP 連線，請勿對公網開放。工作台提供儀表與 CDU 操作，沒有獨立 3D 視角、飛行操縱或語音。</p>
+</dialog>
+<dialog id="sources" class="sheet" aria-labelledby="credit-title">
+  <button type="button" class="dismiss" aria-label="關閉照片資訊"><svg class="glyph"><use href="#close"/></svg></button>
+  <div class="eyebrow">CREWLINK 777</div><h2 id="credit-title">攝影與授權</h2>
+  <div id="credit-list"></div>
+  <p class="fine">照片取自 Wikimedia Commons，依視窗比例顯示局部畫面並疊加漸層。點選出處或授權會另外開啟網站。</p>
+</dialog>
+<section id="station" hidden>
+<header>
+  <div class="brand"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg>CrewLink <span>777</span></div>
+  <div class="modes" role="group" aria-label="版面">
+    <button data-layout="flight" aria-pressed="true"><svg class="glyph"><use href="#flight"/></svg>飛行儀表</button>
+    <button data-layout="duo" aria-pressed="false"><svg class="glyph"><use href="#duo"/></svg>雙螢幕</button>
+    <button data-layout="single" aria-pressed="false"><svg class="glyph"><use href="#single"/></svg>單一儀表</button>
+  </div>
+  <div class="tools">
+    <button id="fullscreen" aria-label="全螢幕" title="全螢幕" hidden><svg class="glyph"><use href="#expand"/></svg></button>
+    <button id="lockAll"><svg class="glyph"><use href="#padlock"/></svg>全部鎖定</button>
+    <button id="leave"><svg class="glyph"><use href="#power"/></svg>結束</button>
+  </div>
+</header>
+<div id="board"></div>
+<footer>
+  <svg class="glyph"><use href="#information"/></svg><p id="notice" aria-live="polite"></p>
+  <button id="advice" aria-expanded="false" aria-controls="help"><svg class="glyph"><use href="#question"/></svg>畫面空白或停住？</button>
+</footer>
+<section id="help" hidden>
+  <p>和機長核對頁碼及即時數值。載入網頁不代表儀表正在更新。若停住，先鎖定，再按該儀表的重新載入。確認前不要重複按鍵。</p>
+  <p>確認機長已載入 FF 777，所用網路和起始埠正確。儀表走獨立 HTTP，與 CrewLink 配對分開。</p>
+  <p>若瀏覽器限制嵌入，取得機長同意後可用「原廠分頁」單獨開啟。該分頁能直接操縱飛機，不受本頁鎖定或結束控制。用完請各自關閉。</p>
+</section>
+</section>
+<template id="tile">
+  <article class="panel">
+    <div class="panelbar">
+      <div class="picker"><svg class="glyph"><use href="#display"/></svg><select aria-label="切換儀表"></select><svg class="glyph"><use href="#chevron"/></svg></div>
+      <button class="abbr reload" title="重新載入並鎖定" aria-label="重新載入並鎖定"><svg class="glyph"><use href="#reload"/></svg></button>
+      <button class="guard"><svg class="glyph"><use href="#unlocked"/></svg><span>解鎖操作</span></button>
+    </div>
+    <div class="slot"></div>
+    <div class="panefoot"><span class="state"><svg class="glyph"><use href="#padlock"/></svg><span class="status">僅檢視</span></span><button class="pop">原廠分頁<svg class="glyph"><use href="#launch"/></svg></button></div>
+  </article>
+</template>
+<dialog id="prompt" aria-labelledby="ask">
+  <div class="caution"><svg class="glyph"><use href="#alert"/></svg></div>
+  <h2 id="ask"></h2><p id="warning"></p>
+  <div class="tools"><button id="no" autofocus>取消</button><button id="yes" class="primary">確認</button></div>
+</dialog>
+<noscript>請在允許 JavaScript 的瀏覽器開啟此檔案。</noscript>
+<script>@SCRIPT@</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "CrewLink 777 • Local EFB",
+  "version": "0.17.0",
+  "description": "Opt-in taps and curved drags on a matching local FlightFactor EFB. Requires X-Plane 12.1.1 or later.",
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{
+    "matches": ["http://127.0.0.1/device/efb-1", "http://127.0.0.1/device/efb-2"],
+    "js": ["content.js"],
+    "run_at": "document_idle",
+    "all_frames": false
+  }]
+}

@@ -6,7 +6,64 @@
 // XPLMUtilities.h is supplied by sim.hpp. The profile test supplies a small
 // in-memory command registry using the same find-only API.
 namespace crew {
+// FF's maintained pushbuttons can already be at 1 before an OFF click.
+// Some builds show an extra stroke to 1.5. Others only show the changed
+// endpoint. Consume one click for the whole stroke, never one per crossing.
+struct FFLatchPress {
+    int rest = -1, candidate = -1;
+    double since = 0;
+    bool fired = false;
+    bool observe(double value, double t) {
+        if (!(value >= 0 && value <= 1.51) || !std::isfinite(t)) {
+            *this = {};
+            return false;
+        }
+        if (value != 0 && value != 1) {
+            candidate = -1;
+            if (value > 1.12 && rest >= 0 && !fired)
+                return fired = true;
+            return false;
+        }
+        if (candidate != value || t < since) {
+            since = t;
+            candidate = int(value);
+            return false;
+        }
+        if (t - since < .05)
+            return false;
+        bool pressed = !fired && rest >= 0 && rest != candidate;
+        fired = false;
+        rest = candidate;
+        return pressed;
+    }
+};
 struct FFDetents {
+    // Only for a maintained, unguarded button with position feedback. A
+    // single toggle serves both directions, with exactly one outstanding
+    // press and a mandatory binary readback before any reversal.
+    static FFDetents discoverLatch(const Datum &d) {
+        if (!ffLatch(d.label) || d.guard || !d.discrete || d.lo != 0 || d.hi != 1 ||
+            d.path != "1-sim/ckpt/" + d.label + "/stat" || !d.alternate.empty())
+            return {};
+        static constexpr FFSelector binary{"", 0, 1};
+        auto prefix = "1-sim/command/" + d.label;
+        auto off = XPLMFindCommand((prefix + "_set_0").c_str());
+        auto on = XPLMFindCommand((prefix + "_set_1").c_str());
+        FFDetents out;
+        if (off && on && off != on) {
+            out.commands[0] = off;
+            out.commands[1] = on;
+        } else {
+            auto press = XPLMFindCommand((prefix + "_button").c_str());
+            if (!press)
+                press = XPLMFindCommand((prefix + "_trigger").c_str());
+            if (!press || press == off || press == on)
+                return {};
+            out.plus = out.minus = press;
+        }
+        out.selector = &binary;
+        return out;
+    }
     static FFDetents discover(const Datum &d) {
         auto spec = ffSelector(d.label);
         if (!spec || !d.discrete || d.lo != spec->first || d.hi != spec->last ||
@@ -50,13 +107,16 @@ struct FFDetents {
     }
     bool available() const { return selector != nullptr; }
     bool stepped() const { return plus != nullptr; }
+    bool toggled() const { return stepped() && plus == minus; }
     bool busy() const { return pending; }
     void reset() { pending = waiting = sampling = false; }
     void request(float v, double t) {
         if (!stepped() || !valid(v))
             return;
         if (!pending) {
-            budget = selector->last - selector->first;
+            // Allow one full sweep and a return, including on a two-position
+            // switch. Successive requests cannot refill this movement budget.
+            budget = 2 * (selector->last - selector->first);
             deadline = t + .55;
             waiting = false;
         }
@@ -78,15 +138,17 @@ struct FFDetents {
             return stop();
         if (!stable || !valid(v))
             return nullptr;
-        if (v == desired) {
-            pending = waiting = false;
-            return nullptr;
-        }
         if (waiting) {
+            // A reversal may target the old reading while the preceding
+            // command is still in flight. Wait for that detent first.
             if (v == previous)
                 return nullptr;
             if (v != expected)
                 return stop();
+        }
+        if (v == desired) {
+            pending = waiting = false;
+            return nullptr;
         }
         if (!budget)
             return stop();

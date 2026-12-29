@@ -1,5 +1,6 @@
 #include "../src/session.hpp"
 #include "../src/invite.hpp"
+#include "../src/tailscale.hpp"
 #include <iostream>
 #include <thread>
 #include <cassert>
@@ -119,14 +120,15 @@ void profilesTest() {
     fs::remove(dir);
 
     for (int xp : {11, 12}) {
-        for (string name : {"C172S", "C172G", "BE58", "B738", "A333", "A321"}) {
-            if (xp == 11 && name == "A333")
+        for (string name : {"C172S", "C172G", "BE58", "B738", "A333", "A321", "SR22", "RV10"}) {
+            if (xp == 11 && (name == "A333" || name == "SR22" || name == "RV10"))
                 continue;
             auto current = id(name, xp);
             Session local;
             local.selectProfile(current);
             expect(local.profile.glass() == (name == "C172G"), "panel variant");
-            expect(local.profile.engineCount() == (current.model == "C172" ? 1 : 2), "engine count");
+            bool single = current.model == "C172" || name == "SR22" || name == "RV10";
+            expect(local.profile.engineCount() == (single ? 1 : 2), "engine count");
             std::set<string> paths;
             for (const auto &d : local.specs)
                 check(paths.insert(d.path).second && d.path.find("1-sim/") == string::npos &&
@@ -140,7 +142,7 @@ void profilesTest() {
                    "distinct aircraft mappings");
             expect(local.specs[4].label == "SQUAWK" &&
                        bool(paths.count("sim/cockpit2/controls/gear_handle_down")) ==
-                           (current.model != "C172"),
+                           !single,
                    "radio slots and fixed landing gear");
             auto originalId = mappingId(local.specs, local.buttons);
             std::swap(local.buttons[0], local.buttons[1]);
@@ -153,6 +155,19 @@ void profilesTest() {
             w.str(current.model);
             w.str(current.version);
             w.u8(uint8_t(xp));
+            if (name == "SR22" || name == "RV10") {
+                expect(paths.count("sim/GPS/g1000n1_softkey1") && paths.count("sim/GPS/g1000n3_softkey12"),
+                       "stock G1000 softkeys");
+                expect(bool(paths.count("sim/GPS/g1000n3_range_up")) == (name == "RV10"),
+                       "no unsupported SR22 MFD range");
+                expect(!paths.count("sim/GPS/g1000n3_pan_push") &&
+                           bool(paths.count("sim/GPS/g1000n1_pan_push")) == (name == "RV10"),
+                       "stock pan click follows the installed cockpit");
+                expect(!paths.count("sim/GPS/g1000n1_com_ff") && !paths.count("sim/GPS/g1000n1_popup"),
+                       "no radio replay or remote popups");
+                local.nav = {"", "", "2501", {}, fingerprint("xp"), fingerprint("cifp")};
+                local.nav.encodeXP(w);
+            }
             w.b += originalId;
             w.u16(uint16_t(paths.size()));
             w.b += local.availability;
@@ -313,14 +328,19 @@ void unit() {
     rejects([] { Identity{"B77W", "020613", 11}.validate(); });
     expect(newCode().size() == 32, "code size");
     auto code = newCode();
+    rejects([&] { parseInvite("CL777-15 100.64.1.2 " + code); });
     auto parsed = parseInvite(invitation("100.64.1.2", code) + "\n");
     expect(parsed.first == "100.64.1.2" && parsed.second == code, "clipboard invite");
-    rejects([&] { parseInvite("CL777-8 1.2.3.4 " + code); });
-    rejects([&] { parseInvite("CL777-8 100.64.1.5 " + code + " unexpected"); });
+    rejects([&] { parseInvite("CL777-16 1.2.3.4 " + code); });
+    rejects([&] { parseInvite("CL777-16 100.64.1.5 " + code + " unexpected"); });
+    rejects([&] { parseInvite("CL777-12 10.0.0.2 " + code); });
+    rejects([&] { parseInvite("CL777-11 10.0.0.2 " + code); });
+    rejects([&] { parseInvite("CL777-9 10.0.0.2 " + code); });
+    rejects([&] { parseInvite("CL777-8 10.0.0.2 " + code); });
     rejects([&] { parseInvite("CL777-7 10.0.0.2 " + code); });
     rejects([&] { parseInvite("CL777-2 10.0.0.2 " + code); });
-    rejects([&] { parseInvite("CL777-8 10.0.0.2 1234567890123456"); });
-    rejects([&] { parseInvite("CL777-8 10.0.0.2 " + string(32, 'G')); });
+    rejects([&] { parseInvite("CL777-16 10.0.0.2 1234567890123456"); });
+    rejects([&] { parseInvite("CL777-16 10.0.0.2 " + string(32, 'G')); });
     RecordStream tx, rx, wrong;
     tx.init(code, "test/forward");
     rx.init(code, "test/forward");
@@ -355,6 +375,7 @@ void unit() {
     rejects([&] { budget.consume(1, 256, 1); });
     Motion a;
     a.load.valid = a.load.parked = a.load.stationMode = true;
+    a.load.layout = 0x46a9;
     a.load.empty = 150000;
     a.load.payload = 40000;
     a.load.cg = .23f;
@@ -377,6 +398,12 @@ void unit() {
     a.extra.ramp.mark(0, true);
     a.extra.ramp.mark(1, false);
     a.extra.cautions.mark(4, true);
+    a.extra.positions.set(5, .48);
+    a.extra.positions.set(45, .91);
+    a.extra.positions.set(22, std::numeric_limits<double>::quiet_NaN());
+    a.extra.damage.mark(21, true);
+    a.extra.overhead.mark(29, true);
+    a.extra.bp = {uint8_t(TugState::Present | TugState::Running), 2, 75412};
     a.extra.failures.mark(0, true);
     a.extra.failures.mark(31, false);
     a.extra.failures.mark(Failures::count - 1, true);
@@ -400,8 +427,28 @@ void unit() {
     expect(p.columns.value == a.columns.value && p.deck.moves[1].target == 35000 && p.deck.moves[2].mach,
            "3D controls roundtrip");
     expect(p.systems.lamps == 2 && p.systems.n1[0] == 66, "systems roundtrip");
+    {
+        Motion multi = a;
+        multi.thrust = {.1f, .2f, .3f, .4f};
+        for (int engines = 1; engines <= 4; ++engines) {
+            Writer packet;
+            multi.write(packet, engines);
+            expect(packet.b.size() == out.b.size() + 4 * size_t(std::max(0, engines - 2)), "throttle slots");
+            Reader wire{packet.b};
+            auto received = Motion::read(wire, engines);
+            wire.end();
+            for (int i = 0; i < engines; ++i)
+                expect(received.thrust[i] == multi.thrust[i], "per-engine throttle");
+            if (engines == 4)
+                rejects([&] { Reader wrong{packet.b}; Motion::read(wrong, 2); wrong.end(); });
+        }
+        rejects([&] { Writer invalid; multi.write(invalid, 0); });
+        rejects([&] { Reader invalid{out.b}; Motion::read(invalid, 5); });
+        multi.thrust[3] = 1.51f;
+        rejects([&] { Writer bad; multi.write(bad, 4); Reader wire{bad.b}; Motion::read(wire, 4); });
+    }
     expect(p.load.parked && p.load.tanks == a.load.tanks && p.load.stations == a.load.stations &&
-               p.load.cg == a.load.cg,
+               p.load.cg == a.load.cg && p.load.layout == a.load.layout,
            "load transport");
     rejects([] {
         Writer w;
@@ -417,6 +464,10 @@ void unit() {
                p.extra.cautions.on(4) && p.extra.failures.has(31) &&
                p.extra.failures.on(Failures::count - 1) && p.extra.diff(a.extra).empty(),
            "Ramp and failure state round trip");
+    expect(p.extra.bp.tug == 2 && p.extra.bp.library == 75412 && p.extra.tugBusy() &&
+               p.extra.overhead.on(29) && p.extra.damage.on(21) &&
+               p.extra.positions.at(45) == 91 && p.extra.positions.at(5) == 48 &&
+               p.extra.positions.at(22) == RampPositions::missing, "service state round trip");
     p.extra.failures.mark(31, true);
     expect(p.extra.diff(a.extra).find("FAIL /") == 0, "Failure mismatch");
     p.extra.cautions.mark(4, false);
@@ -425,15 +476,31 @@ void unit() {
     p.extra.consent = 0;
     Writer minimal;
     p.extra.write(minimal);
-    expect(minimal.b.size() == 65, "No failure switch transfer when disabled");
-    for (int kind : {0, 1, 2}) {
+    expect(minimal.b.size() == 209 + FmcLive::wireSize + EngineFrame::bytes, "No failure switch or XP gauges when disabled");
+    for (int kind : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) {
         auto bad = minimal.b;
         if (!kind)
-            bad[0] = 32;
+            bad[49] = char(0x80); // unknown BP flag
         if (kind == 1)
             bad[5] = 8;
         if (kind == 2)
-            bad[4] = char(0x80);
+            bad[12] = char(0x80);
+        if (kind == 3)
+            bad[50] = char(4); // no custom tug names
+        if (kind == 4)
+            bad[59] = char(101); // animation outside range
+        if (kind == 5)
+            bad[58] = char(0x80); // unsupported mesh
+        if (kind == 6)
+            bad[175] = char(32); // invalid option
+        if (kind == 7)
+            bad[177] = char(0x80); // invalid cover mask
+        if (kind == 8)
+            bad[178] = 1; // reserved port
+        if (kind == 9)
+            bad[191] = char(128); // invalid door mask
+        if (kind == 10)
+            bad[207] = char(128); // invalid mirrored CB
         rejects([&] {
             Reader test{bad};
             ExtraSystems x;
@@ -442,7 +509,8 @@ void unit() {
     }
     // Account for every maximum-size fixed field, full change queue and
     // 64 simultaneous CDU guards including the framing sequence number.
-    expect(out.b.size() + 2 * 5 + 8 + 32 + 16 + 13 + 14 + 256 * 10 + 64 * 7 <= 4080,
+    expect(out.b.size() + SystemReadings::wireBytes - 1 + 15 + EfbFrame::maxBytes + FFLiveFaults::maxBytes
+               + 2 * 5 + 8 + 32 + 16 + 13 + 14 + 256 * 9 + 64 * 6 <= 4080,
            "Maximum frame fits record");
     expect(p.q == a.q && p.lat == a.lat, "motion round trip");
     for (size_t i = 0; i < out.b.size(); i++) {
@@ -556,7 +624,7 @@ void unit() {
         screen.readPrompts(text.c_str(), 14, 24);
         Writer wire;
         screen.write(wire);
-        expect(wire.b.find("AGNES") == string::npos && wire.b.size() == 13, "CDU checks only");
+        expect(wire.b.find("AGNES") == string::npos && wire.b.size() == 18, "CDU checks only");
         Reader read{wire.b};
         return CduCheck::read(read);
     };
@@ -575,6 +643,32 @@ void unit() {
            "stalled selector stops");
     r1.accept(2, {4, .78f, true}, true, true, false, 3);
     expect(!r1.pending, "Mach KIAS conflict");
+    Rotary speed;
+    speed.observe(2, true, 250, 0, true, true, false, 1);
+    speed.observe(2, true, 251, 1, true, true, false, 1.02);
+    expect(speed.publish(1.03).stamp != 0, "IAS movement");
+    speed.observe(2, true, .78f, 1, true, true, true, 1.04);
+    expect(!speed.publish(1.05).stamp, "IAS to Mach conversion cannot create or replay a command");
+    Deck left, right;
+    left.dials = right.dials = 15;
+    left.windows = right.windows = {1, 1, 1, 1, 1};
+    left.modes[9] = right.modes[9] = 0;
+    for (int i : {0, 3})
+        expect(left.canTurn(i, right) && !left.commonUnits(i, right), "TRK/FPA native detents only");
+    ModeMonitor alternate;
+    for (double t : {1., 3.})
+        alternate.update(left, right, {10, 5000, 250, -900}, {95, 5000, 250, 500}, t);
+    expect(alternate.warning.empty(), "No comparison of hidden HDG or V/S in TRK/FPA");
+    right.modes[9] = 1;
+    expect(!left.canTurn(2, right), "IAS vs Mach detent blocked");
+    right.modes[9] = 0;
+    right.windows[1] = 0;
+    right.windows[2] = 0;
+    expect(!left.canTurn(2, right) && !left.canTurn(3, right), "Closed SPD and VS blocked");
+    left.windows[3] = right.windows[3] = unknown;
+    expect(!left.canTurn(0, right) && left.canTurn(1, right), "Unknown track mode only blocks HDG");
+    right.windows[0] = 0;
+    expect(!left.canTurn(1, right), "Unpowered MCP blocked");
     ModeMonitor monitor;
     Deck a1, b1;
     a1.lamps[0] = 0;
@@ -607,6 +701,8 @@ struct Seat {
         values[5] = 1;
         s.motion.lat = 37;
         s.motion.lon = -122;
+        s.motion.deck.windows = {1, 1, 1, 0, 0}; // powered MCP, HDG and V/S, both windows open
+        s.motion.deck.modes[9] = 0;
         s.set = [this](unsigned i, float v) {
             sets++;
             values.at(i) = v;
@@ -623,6 +719,7 @@ struct Seat {
     void open(bool captain, string code, int port, Identity identity = {"B772", "020613", 12}) {
         s.start(captain, "127.0.0.1", code, identity, Bytes(s.specs.size() + s.buttons.size(), 1), now(),
                 port);
+        s.nav = { "2501", "1", "2501", fingerprint("ff"), fingerprint("xp"), fingerprint("cifp") };
     }
     void tick(double t) {
         s.tick(t, [&] {
@@ -631,9 +728,164 @@ struct Seat {
         });
     }
 };
+void inFlightRecordTests() {
+    Session fo;
+    fo.active = true;
+    fo.motion.extra.parked = fo.other.extra.parked = true;
+    TimerShare sender;
+    FFTimers list;
+    list.layout = fingerprint("interrupted timers");
+    list.times.assign(961, FFTimers::low);
+    sender.offer(list, 10);
+    auto receive = [&](const Bytes &packet, double t) {
+        fo.clock.last = t;
+        Reader r{packet};
+        fo.receive(r, t);
+        r.end(); // same whole-record check as Link::poll
+    };
+    receive(sender.next(10), 10);
+    expect(fo.timers.times.size() == 320 && !fo.timers.ready(10), "partial timer receipt");
+    fo.motion.paused = true;
+    auto cancelled = sender.next(10.1);
+    receive(cancelled, 10.1);
+    expect(fo.timers.times.empty() && !fo.timers.ready(10.1), "cancel queued timer on pause");
+    rejects([&] { receive(cancelled.substr(0, cancelled.size() - 1), 10.1); });
+    rejects([&] { receive(cancelled + "!", 10.1); });
+    auto bad = cancelled;
+    bad.replace(bad.size() - sizeof(uint64_t), sizeof(uint64_t), sizeof(uint64_t), '\0');
+    rejects([&] { receive(bad, 10.1); });
+    fo.motion.paused = false;
+    receive(sender.next(10.2), 10.2);
+    receive(sender.next(10.3), 10.3);
+    expect(fo.timers.times.empty() && !fo.timers.ready(10.3), "discard orphaned continuations");
+    sender.offer(list, 14);
+    receive(sender.next(14), 14);
+    receive(sender.next(14.1), 17.1);
+    expect(fo.timers.times.empty() && !fo.timers.ready(17.1), "expired transfer stays cancelled");
+}
+void rapidTuningTests() {
+    const auto specs = fields();
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto &d = specs[i];
+        Register reg;
+        expect(reg.receive(3, 125100, 10), "new COM target");
+        expect(!reg.edit(false, 121700, 10.01, d) && !reg.edit(false, 121700, 10.02, d) &&
+                   reg.observed == 125100 && reg.quietUntil > 10.02,
+               "stale readback cannot confirm or echo");
+        expect(!reg.edit(false, 125100, 10.03, d) && reg.revision == 3, "no echo on confirmation");
+        expect(reg.edit(false, 133500, 10.04, d) && reg.revision == 4, "immediate COM retune");
+        expect(!reg.edit(false, 133500, 10.05, d), "one edit per retune");
+        expect(reg.receive(5, 125100, 11) && !reg.edit(false, 133500, 11.35, d),
+               "late rejected write is not a local retune");
+    }
+    Register gear;
+    expect(gear.receive(3, 1, 10) && !gear.edit(false, 1, 10.01, specs[5]) &&
+               !gear.edit(false, 0, 10.02, specs[5]) && gear.quietUntil > 10.02,
+           "gear keeps its animation guard");
+    std::cout << "COM1/2 active and standby rapid retune, stale feedback and no echo passed\n";
+}
+void liveCrewTests() {
+    for (const auto &aircraft : {"B772", "B77W"}) {
+        Seat left, right;
+        auto &c = left.s, &f = right.s;
+        auto secret = newCode();
+        left.open(true, secret, 0, {aircraft, "020618", 12});
+        right.open(false, secret, c.wire.listeningPort(), {aircraft, "020618", 12});
+        double t = now();
+        auto advance = [&](int count) {
+            for (int i=0; i<count; ++i) {
+                t += .034;
+                left.tick(t);
+                right.tick(t);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        c.motion.extra.parked = f.motion.extra.parked = true;
+        c.motion.extra.damage.mark(0, false);
+        f.motion.extra.damage.mark(0, true);
+        c.motion.extra.fmc.xp = {3, 1, 21, 22};
+        f.motion.extra.fmc.xp = {3, 1, 21, 23};
+        c.motion.deck.afds.observe(AFDS::Servo2, 1);
+        f.motion.deck.afds.observe(AFDS::Servo2, 0);
+        advance(80);
+        expect(c.touchWindow(t) && f.touchWindow(t), "parked XP12 pair");
+        expect(c.liveFaults.different == 1 && f.liveFaults.different == 1 &&
+               !c.motion.extra.damage.on(0), "FF alert does not inject failure");
+        expect(c.motion.extra.fmc.xpStatus(c.other.extra.fmc).find("altitudes differ") != string::npos &&
+               f.motion.deck.afds.differs(AFDS::Servo2, f.other.deck.afds), "FMS and FD path through TCP");
+        c.touch.arm(18703,t);
+        f.touch.arm(20003,t);
+        auto device = [&](Session &seat,int id,int action) {
+            auto v = seat.touch.get(1,t);
+            v[4] = id;
+            v[5] = action;
+            v[6] = 2500; v[7] = 2500; v[8] = 4500; v[9] = 9000; v[10] = 40;
+            v[11] = seat.touch.side[1].incoming.serial;
+            return seat.touch.set(1,v,t);
+        };
+        expect(device(c,5,1) && device(f,6,1), "both EFB clients registered");
+        advance(6);
+        expect(device(f,6,2), "FO touch queued after both arms");
+        advance(4);
+        expect(c.touch.get(1,t)[5] == 1 && c.touch.get(1,t)[8] == 4500 && !c.touch.get(0,t)[5] &&
+               device(c,5,3), "CAPT sees only right EFB drag");
+        advance(4);
+        expect(f.touch.get(1,t)[11] == 1 && !c.touch.get(1,t)[5] && !f.touch.get(1,t)[5],
+               "gesture acknowledgement with no echo");
+        f.motion.extra.consent |= ExtraSystems::Tow;
+        advance(4);
+        expect(!c.touch.enabled(t) && !f.touch.enabled(t), "tow cancels both devices");
+        f.motion.extra.consent = 0;
+        c.pilot={1,""}; f.pilot={2,""};
+        advance(6);
+        expect(c.voiceLive(t) && f.voiceLive(t) && !c.touchWindow(t), "xPilot seat roles");
+        VoiceCheck::State key;
+        key.observe(VoiceCheck::State::Key,1);
+        f.voice.observe(key,true,true,t);
+        advance(4);
+        expect(!c.voice.canConfirm(t), "wait for FO release");
+        key.observe(VoiceCheck::State::Key,0);
+        f.voice.observe(key,false,true,t);
+        advance(4);
+        expect(c.voice.canConfirm(t), "manual acknowledgement offered");
+        c.voice.confirm(t);
+        advance(4);
+        expect(f.voice.other.heard == 1 && !c.radio.keyed && !f.radio.keyed, "confirmation without transmit");
+        c.motion.paused=true;
+        advance(4);
+        expect(!c.voice.mine.heard && !f.voice.other.heard && !c.liveFaults.common && !f.liveFaults.common,
+               "pause clears cached checks");
+        std::cout << aircraft << " XP12 crew TCP: fault indication, FMS, AFDS, FO EFB drag, ACK, tow and PTT passed\n";
+    }
+}
 void tests() {
+    liveCrewTests();
+    rapidTuningTests();
+    inFlightRecordTests();
+    for (bool slowHost : {false, true}) {
+        Seat left, right;
+        auto key = newCode();
+        left.open(true, key, 0);
+        right.open(false, key, left.s.wire.listeningPort());
+        auto &slower = slowHost ? left.s : right.s;
+        auto nav = slower.nav;
+        slower.nav = {};
+        double tick = now();
+        for (int i = 0; i < 60; ++i) {
+            if (i == 30) {
+                expect(!slower.earlyHello.empty() && !left.s.active && !right.s.active &&
+                           !left.sets && !right.sets, "no early control while checking navigation");
+                tick += 12;
+                slower.nav = nav;
+            }
+            tick += .034;
+            left.tick(tick);
+            right.tick(tick);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        expect(left.s.active && right.s.active, "deferred preflight succeeds in either order");
+    }
     Seat c, f;
-    int port = 50100 + int((uint8_t)randomBytes(1)[0]) * 8;
     double t = now();
     auto advance = [&](int n) {
         for (int i = 0; i < n; i++) {
@@ -645,32 +897,74 @@ void tests() {
         }
     };
     auto pin = newCode();
-    c.open(true, pin, port);
-    f.open(false, newCode(), port);
+    c.open(true, pin, 0);
+    f.open(false, pin, c.s.wire.listeningPort());
+    f.s.nav.database[1] ^= 1;
+    rejects([&] { advance(20); });
+    expect(!c.s.active && !f.s.active && !c.sets && !f.sets, "same AIRAC with altered FF files refused");
+    c.s.stop();
+    f.s.stop();
+    c.open(true, pin, 0);
+    f.open(false, newCode(), c.s.wire.listeningPort());
     rejects([&] { advance(20); });
     expect(!c.s.active && !f.s.active, "wrong code");
     f.s.stop();
     c.s.stop();
-    c.open(true, pin, ++port);
-    f.open(false, pin, port, {"B77W", "020613", 12});
+    c.open(true, pin, 0);
+    f.open(false, pin, c.s.wire.listeningPort(), {"B77W", "020613", 12});
     rejects([&] { advance(20); });
     expect(f.sets == 0 && c.sets == 0, "no writes on mismatch");
     c.s.stop();
     f.s.stop();
+    c.open(true, pin, 0, {"B772", "020618", 12});
+    f.open(false, pin, c.s.wire.listeningPort(), {"B772", "020607", 11});
+    string reason;
+    try {
+        advance(20);
+    } catch (const std::runtime_error &e) {
+        reason = e.what();
+    }
+    expect(reason == "Match FF / local 2.6.7 / peer 2.6.18" ||
+               reason == "Match FF / local 2.6.18 / peer 2.6.7",
+           "show both FF versions when preflight refuses pairing");
+    expect(!c.s.active && !f.s.active && !f.sets && !c.sets, "no writes on different FF versions");
+    c.s.stop();
+    f.s.stop();
     std::swap(f.s.buttons[0], f.s.buttons[1]);
-    c.open(true, pin, ++port);
-    f.open(false, pin, port);
+    c.open(true, pin, 0);
+    f.open(false, pin, c.s.wire.listeningPort());
     rejects([&] { advance(20); });
     expect(f.sets == 0 && c.sets == 0, "same-sized different mappings rejected before writes");
     c.s.stop();
     f.s.stop();
     std::swap(f.s.buttons[0], f.s.buttons[1]);
-    c.open(true, pin, ++port);
-    f.open(false, pin, port, {"B772", "020613", 11});
+    c.open(true, pin, 0);
+    f.open(false, pin, c.s.wire.listeningPort(), {"B772", "020613", 11});
     f.values[0] = 128000;
     advance(20);
     expect(c.s.active && f.s.active && f.values[0] == 121700, "captain initial sync");
     expect(!c.s.allowed(8) && !c.s.allowed(9), "FF lever preference");
+    c.s.motion.extra.parked = f.s.motion.extra.parked = true;
+    advance(5);
+    FFTimers countdowns;
+    countdowns.layout = fingerprint("paired timers");
+    countdowns.times.assign(1225, FFTimers::low);
+    c.s.timers.offer(countdowns, t);
+    advance(2);
+    expect(!f.s.timers.times.empty() && !f.s.timers.ready(t), "timer transfer in progress");
+    f.s.motion.paused = true;
+    advance(5);
+    expect(c.s.active && f.s.active && !f.s.timers.total && !c.s.timers.total,
+           "pause midway through transfer kept both seats paired");
+    f.s.motion.paused = false;
+    advance(5);
+    expect(c.s.live(t) && f.s.live(t) && !f.s.timers.ready(t), "resume without stale timers");
+    c.s.timers.offer(countdowns, t);
+    advance(10);
+    expect(f.s.timers.ready(t) && f.s.timers.times == countdowns.times, "fresh offer after pause");
+    c.s.motion.extra.parked = f.s.motion.extra.parked = false;
+    advance(5);
+    std::cout << "Interrupted FF timer transfer, delayed chunks and fresh paired resend passed\n";
     c.values[0] = 129800;
     f.values[0] = 131450;
     f.values[1] = 136000;
@@ -679,6 +973,15 @@ void tests() {
     rejects([&] { f.s.takeControl(t); });
     rejects([&] { c.s.control(t); });
     expect(c.s.flying() && !f.s.flying(), "no unauthorized FO takeover");
+    f.s.control(t);
+    expect(f.s.requestFO && f.s.pf.requestedUntil > t, "FO request queued locally");
+    f.s.motion.paused = true;
+    advance(4);
+    f.s.motion.paused = false;
+    advance(4);
+    expect(c.s.live(t) && f.s.live(t) && !f.s.requestFO && !f.s.pf.requestedUntil &&
+               !c.s.pf.requestedUntil && c.s.flying(),
+           "cancelled unsent request allows immediate re-request after pause");
     f.s.control(t);
     advance(5);
     c.s.control(t);
@@ -691,6 +994,24 @@ void tests() {
     f.s.command(1, 2, t);
     advance(5);
     expect(c.clicks == 1 && c.down == 1 && c.up == 1 && !f.clicks, "no echo");
+    f.s.command(rotaryCommand(2, true), 0, t);
+    f.s.motion.deck.modes[9] = 1;
+    advance(3);
+    expect(c.clicks == 1, "queued IAS detent cannot turn Mach");
+    f.s.motion.deck.modes[9] = 0;
+    advance(3);
+    f.s.command(rotaryCommand(3, true), 0, t);
+    t += .034;
+    f.tick(t);
+    c.s.motion.deck.windows[2] = 0;
+    c.tick(t);
+    advance(3);
+    expect(c.clicks == 1, "V/S window closed while the peer detent was in transit");
+    c.s.motion.deck.windows[2] = 1;
+    advance(3);
+    f.s.command(rotaryCommand(3, true), 0, t);
+    advance(3);
+    expect(c.clicks == 2, "fresh V/S input accepted after reopening");
     f.s.control(t);
     advance(5);
     expect(!f.s.pf.fo && !c.s.pf.fo, "return");
@@ -715,8 +1036,8 @@ void tests() {
     expect(!f.s.wire.open(), "second visible pilot blocked");
     f.s.pilot = {2, "CCA345A"};
     c.s.pilot = {1, "CCA345"};
-    c.open(true, pin, ++port);
-    f.open(false, pin, port);
+    c.open(true, pin, 0);
+    f.open(false, pin, c.s.wire.listeningPort());
     t = now();
     advance(15);
     expect(c.s.otherPilot.mode == 2 && f.s.otherPilot.mode == 1, "pilot and observer");
@@ -743,6 +1064,15 @@ void tests() {
     };
     fo.button(false, true, true, t);
     expect(!fo.held, "no FO priority");
+    cap.button(true, false, true, t);
+    advance(5);
+    expect(fo.remoteKeyed, "FO knows Captain is transmitting");
+    fo.button(false, false, true, t);
+    cap.button(true, false, false, t);
+    advance(6);
+    expect(fo.inhibit && !foTx && !capTx && starts == ends,
+           "busy FO press must not transmit after Captain releases between frames");
+    fo.button(false, false, false, t);
     fo.button(false, false, true, t);
     expect(!foTx, "FO waits for grant");
     advance(6);
@@ -752,6 +1082,17 @@ void tests() {
     cap.button(true, false, false, t);
     cap.button(true, true, true, t);
     expect(!capTx && foTx, "wait for release acknowledgement");
+    cap.button(true, true, false, t);
+    cap.button(true, false, true, t);
+    advance(6);
+    expect(cap.inhibit && !capTx && !foTx && starts == ends,
+           "ordinary Captain key must not queue behind a pending remote release");
+    cap.button(true, false, false, t);
+    fo.button(false, false, false, t);
+    fo.button(false, false, true, t);
+    advance(6);
+    expect(foTx && !capTx, "FO re-key after cancelled priority");
+    cap.button(true, true, true, t);
     advance(6);
     expect(capTx && !foTx && fo.inhibit, "captain preempted FO");
     cap.button(true, true, false, t);
@@ -780,13 +1121,43 @@ void tests() {
     expect(!c.s.wire.open(), "timeout");
     std::cout << "Loopback, 10000 ticks, collision, handoff, observer guard and timeout passed\n";
 }
-void peer(bool captain, int port) {
+void peer(bool captain, int port, bool localTail = false) {
     Seat p;
-    p.open(captain, "1234567890123456ABCDEF0123456789", port);
+    if (localTail) {
+        // Test both binaries through one real local userspace daemon. The
+        // orchestration process supplies only its own address and a fresh code.
+        TailEndpoint endpoint;
+        string code;
+        endpoint.enabled = true;
+        check(bool(std::cin >> endpoint.ip >> endpoint.socks >> code) && endpoint.ready() && validCode(code));
+        auto path = endpoint.route(captain, parseInvite(invitation(endpoint.ip, code)).first);
+        p.s.start(captain, path.socketIP, code, {"B772", "020613", 12},
+                  Bytes(p.s.specs.size() + p.s.buttons.size(), 1), now(), Port, path.localSocks);
+        p.s.nav = { "2501", "1", "2501", fingerprint("ff"), fingerprint("xp"), fingerprint("cifp") };
+        wipe(code);
+    } else
+        p.open(captain, "1234567890123456ABCDEF0123456789", port);
+    if (captain)
+        std::cout << "Host listening" << std::endl;
     double start = now();
     int step = 0;
     double end = 0;
-    p.s.pilot = captain ? Pilot{1, "CPA77"} : Pilot{2, "CPA77A"};
+    // Offline first. Both terminals opt in and the FO selects PROG once.
+    // End the linked keyboard session before the legacy mock radio / handoff test.
+    p.s.motion.ground = p.s.motion.extra.parked = true;
+    bool armed=false, sent=false, done=false;
+    unsigned accepted=0;
+    string results(14*24,' ');
+    results.replace(0,9,"PERF INIT");
+    p.s.shared.apply = [&](unsigned unit,unsigned key,uint32_t raw) {
+        expect(captain && unit==0 && key==13 && !accepted && raw==CduCheck::checksum(results.data(),336),
+               "only CAPT receives the FO key");
+        ++accepted;
+        results.replace(0,9,"PROGRESS ");
+        results.replace(2*24,9,"ETA 1523Z");
+        return true;
+    };
+    results.replace(13*24,7,"PRIVATE");
     if (!captain) {
         p.s.motion.columns.mask = 63;
         p.s.motion.columns.value = {11, -32, 11, 11, -32, 11};
@@ -798,6 +1169,32 @@ void peer(bool captain, int port) {
         auto t = now();
         p.tick(t);
         if (p.s.live(t)) {
+            p.s.mirror.select(0);
+            if (captain) {
+                p.s.mirror.capture(0,t,results.data());
+                p.s.sharedStamp = CduCheck::checksum(results.data(),336);
+            }
+            if (!done) {
+                if (!armed && p.s.canStartKeys(t)) {
+                    p.s.startKeys(t);
+                    armed = true;
+                }
+                if (!captain && armed && !sent && p.s.queueKey(13,t)) sent=true;
+                auto screen = p.s.mirror.view(t);
+                if (!captain && sent && p.s.shared.accepted()==1 && screen &&
+                    string(screen->symbols.data()+48,9)=="ETA 1523Z") {
+                    p.s.endKeys(t);
+                    done=true;
+                }
+                if (captain && accepted==1 && p.s.shared.selected()<0) done=true;
+                if (!done) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(6));
+                    continue;
+                }
+                std::cout << (captain ? "CAPT applied one PROG" : "FO received new page and acknowledgment")
+                          << std::endl;
+                p.s.pilot = captain ? Pilot{1, "CPA77"} : Pilot{2, "CPA77A"};
+            }
             if (captain) {
                 if (!p.s.route.plan.ready())
                     p.s.route.offer(exampleRoute(), t);
@@ -827,7 +1224,12 @@ void peer(bool captain, int port) {
                 if (step == 4 && t > end)
                     break;
             } else {
-                if (!step && t - start > .9 && p.s.route.plan.ready()) {
+                if (!step && t - start > .9 && p.s.route.plan.ready() && p.s.mirror.view(t)) {
+                    const auto *screen = p.s.mirror.view(t);
+                    expect(string(screen->symbols.data()+2*24,9)=="ETA 1523Z" &&
+                           string(screen->symbols.data()+13*24,24)==string(24,' '),
+                           "CAPT results over a mixed or delayed link without scratchpad");
+                    std::cout << "FO received CAPT PROGRESS, scratchpad masked" << std::endl;
                     expect(p.s.route.plan.digest == exampleRoute().digest,
                            "same FMS plan over encrypted connection");
                     p.values[0] = 133500;
@@ -850,15 +1252,19 @@ void peer(bool captain, int port) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(6));
     }
+    if (step != (captain ? 4 : 3))
+        std::cerr << (captain ? "CAPT" : "FO") << " stage " << step << " paired " << p.s.active
+                  << " plan " << p.s.route.plan.ready() << " FO flying " << p.s.pf.fo
+                  << " local TX " << p.s.radio.keyed << " peer TX " << p.s.radio.remoteKeyed
+                  << " blocked " << p.s.radio.inhibit << " clicks " << p.clicks << "\n";
     expect(step == (captain ? 4 : 3), "peer test timeout");
     std::cout << (captain ? "CAPT" : "FO") << " peer exchange passed\n";
 }
 void endurance() {
     Seat c, f;
-    int port = 53700 + unsigned(uint8_t(randomBytes(1)[0]));
     string code = newCode();
-    c.open(true, code, port);
-    f.open(false, code, port);
+    c.open(true, code, 0);
+    f.open(false, code, c.s.wire.listeningPort());
     double t = now();
     auto step = [&](int n) {
         while (n--) {
@@ -905,6 +1311,8 @@ int main(int argc, char **argv) {
         check(startNetwork(), "network init");
         if (argc == 2 && string(argv[1]) == "soak")
             endurance();
+        else if (argc == 2 && (string(argv[1]) == "tail-host" || string(argv[1]) == "tail-join"))
+            peer(string(argv[1]) == "tail-host", Port, true);
         else if (argc == 3)
             peer(string(argv[1]) == "host", std::stoi(argv[2]));
         else {

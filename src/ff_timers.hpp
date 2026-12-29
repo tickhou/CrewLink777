@@ -1,5 +1,6 @@
 #pragma once
 #include "ff_failures.hpp"
+#include "engine_faults.hpp"
 #include <map>
 
 namespace crew {
@@ -11,6 +12,24 @@ struct FFTimers {
     Bytes layout;
     std::vector<Key> rows;
     Times times;
+    std::vector<uint8_t> enabled;
+    size_t engineRow(const EnginePlan &plan) const {
+        check(plan.active() && plan.valid() && rows.size() == enabled.size(), "Check FF engine plan");
+        const string wanted = engineLabel(plan.event - 1, true);
+        size_t found = rows.size();
+        for (size_t i = 0; i < rows.size(); ++i)
+            if (rows[i].first == wanted) {
+                check(found == rows.size() && enabled[i], "FF engine item ambiguous or disabled");
+                found = i;
+            }
+        check(found < rows.size(), "FF engine item not available");
+        return found;
+    }
+    void schedule(const EnginePlan &plan) {
+        const size_t index = engineRow(plan);
+        check(times.size() == rows.size());
+        times[index] = plan.time();
+    }
     static constexpr uint64_t low = 30000000, high = 9000000000000000000ull;
     static uint64_t decimal(const string &n) {
         check(n.size() >= 8 && n.size() <= 20 && n.find('.') == n.size() - 7, "Unknown FF timer format");
@@ -70,7 +89,9 @@ struct FFTimers {
             auto key = Key{checkList.names[i], v};
             check(seen.emplace(key, i).second, "Ambiguous FF timer reference");
             layout.str(field(entry, "class>num="));
-            layout.str(field(entry, "disabled>bool=", true));
+            auto disabled = field(entry, "disabled>bool=", true);
+            layout.str(disabled);
+            out.enabled.push_back(disabled.empty() || disabled == "0");
             out.rows.push_back(key);
             out.times.push_back(v);
         });
@@ -133,13 +154,20 @@ struct FFTimers {
         return n;
     }
     static void makeCopy(const std::filesystem::path &root, const Identity &plane, const Bytes &expected,
-                         const Times &source) {
+                         const Times &source, EnginePlan plan = {}) {
         namespace fs = std::filesystem;
+        check(plan.valid() && (!plan.active() || plane.xp == 12), "XP12 engine exercise required");
         auto dir = folder(root, plane);
-        auto target = dir.parent_path() / "CLTIMERS";
-        check(!fs::exists(fs::symlink_status(target)), "CLTIMERS exists. Keep it or rename it first");
+        const string slot = plan.active() ? "CLENGINE" : "CLTIMERS";
+        auto target = dir.parent_path() / slot;
+        check(!fs::exists(fs::symlink_status(target)), plan.active() ? "CLENGINE exists. Keep it or rename it first" :
+                                                               "CLTIMERS exists. Keep it or rename it first");
         auto local = read(root, plane);
         check(local.layout == expected && local.rows.size() == source.size(), "FF layout or options differ");
+        if (plan.active()) {
+            check(source.at(local.engineRow(plan)) == plan.time(), "Wrong FF engine or delay");
+            for (auto v : source) check(v >= low && v <= high, "Engine timer outside range");
+        }
         std::map<fs::path, Bytes> files;
         std::map<fs::path, fs::file_time_type> stamps;
         size_t total = 0;
@@ -168,16 +196,16 @@ struct FFTimers {
         check(result.times == source && result.layout == expected, "FF timer verification failed");
         for (auto &it : stamps)
             check(fs::last_write_time(it.first) == it.second, "FF save changed. Try again");
-        check(fs::create_directory(target), "Cannot create CLTIMERS");
+        check(fs::create_directory(target), "Cannot create a new FF training copy");
         try {
             for (auto &it : files) {
                 std::ofstream stream(target / it.first, std::ios::binary);
                 stream.write(it.second.data(), std::streamsize(it.second.size()));
                 stream.close();
-                check(stream.good(), "Could not save CLTIMERS");
+                check(stream.good(), "Could not save FF training copy");
             }
             check(parse(FFCheck::readSaved(target / "failures.state.ini")).times == source,
-                  "Verify CLTIMERS");
+                  "Verify FF training copy");
         } catch (...) {
             std::error_code ec;
             for (auto &it : files)
@@ -189,16 +217,22 @@ struct FFTimers {
 };
 // At most one bounded chunk per flight frame. Receipt never performs file I/O.
 struct TimerShare {
+    EnginePlan plan;
     Bytes layout;
     FFTimers::Times times;
     size_t index = 0, total = 0;
     double started = -100;
     string comparison;
     bool ready(double t) const { return total && times.size() == total && t >= started && t - started < 90; }
-    void offer(const FFTimers &list, double t) {
+    void offer(const FFTimers &list, double t, EnginePlan proposal = {}) {
+        check(proposal.valid(), "Check FF exercise");
+        if (proposal.active())
+            check(list.times.at(list.engineRow(proposal)) == proposal.time(), "Invalid engine exercise timing");
         check(t - started >= 3 && list.layout.size() == 32 && !list.times.empty() &&
                   list.times.size() <= FFCheck::maximum,
               "Check FF timers or wait 3 seconds");
+        plan = proposal;
+        comparison.clear();
         layout = list.layout;
         times = list.times;
         index = 0;
@@ -210,6 +244,8 @@ struct TimerShare {
             return {};
         Writer w;
         w.u8(8);
+        w.u8(plan.event);
+        w.u8(plan.minutes);
         w.b += layout;
         w.u16(uint16_t(total));
         w.u16(uint16_t(index));
@@ -218,27 +254,36 @@ struct TimerShare {
             w.put(times[index++]);
         return w.b;
     }
-    void accept(Reader &r, double t) {
+    void accept(Reader &r, double t, bool eligible = true) {
+        EnginePlan proposed{uint8_t(r.u8()), uint8_t(r.u8())};
+        check(proposed.valid(), "Unknown engine exercise");
         auto key = r.bytes(32);
         auto n = r.u16(), pos = r.u16();
         check(n > 0 && n <= FFCheck::maximum && pos < n && pos % 320 == 0, "Invalid timer offset");
-        if (pos == 0) {
+        if (eligible && pos == 0) {
             check(t - started >= 1, "FF timer rate exceeded");
+            plan = proposed;
             layout = key;
             started = t;
             times.clear();
             total = n;
             comparison.clear();
         }
-        if (key != layout || total != n || pos != times.size() || t - started > 3) {
+        // Cancellation can race chunks already on the wire. Validate the
+        // entire record even when no part of this offer may be retained.
+        const bool keep = eligible && plan == proposed && key == layout && total == n && pos == times.size() &&
+                          t - started <= 3;
+        if (!keep) {
+            plan = {};
             times.clear();
             total = 0;
-            return;
+            comparison.clear();
         }
-        for (size_t i = pos; i < std::min(size_t(pos) + 320, total); ++i) {
+        for (size_t i = pos; i < std::min(size_t(pos) + 320, size_t(n)); ++i) {
             auto v = r.take<uint64_t>();
             check(v >= FFTimers::low && v <= FFTimers::high, "Invalid peer FF timer");
-            times.push_back(v);
+            if (keep)
+                times.push_back(v);
         }
         r.end();
     }

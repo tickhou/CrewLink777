@@ -1,0 +1,31 @@
+name: Offline checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run model and loopback tests with sanitizers
+        run: bash tools/test.sh
+      - name: Exercise five synthetic delay profiles
+        run: python3 tests/delayed_link.py --matrix
+      - name: Check the FO address helpers and build the offline station
+        run: |
+          node tests/fo_address_test.js
+          python3 tests/fo_address_mac_test.py
+          python3 tools/fo-station.py --package
+          cd dist
+          shasum -a 256 -c CrewLink777-FO-*.zip.sha256
+      - name: Test plugin installation and rollback in temporary folders
+        run: python3 tests/install_test.py

@@ -85,6 +85,10 @@ inline constexpr FFSelector ffSelectors[] = {
     {"foHsiMinsModeRotary", 0, 1, true},
     {"cptHeaterFootRotary", 0, 2, true},
     {"foHeaterFootRotary", 0, 2, true},
+    {"efisCtrlSwitchL", 0, 1, true},
+    {"efisCtrlSwitchR", 0, 1, true},
+    {"atcAntSwitch", 0, 1, true},
+    {"mdFlowSwitch", 0, 1, true},
 };
 inline const FFSelector *ffSelector(std::string_view label) {
     for (auto &s : ffSelectors)
@@ -92,6 +96,63 @@ inline const FFSelector *ffSelector(std::string_view label) {
             return &s;
     return nullptr;
 }
+
+// Maintained pushbuttons, including the fuel panel which FF calls Switch.
+// Prefer position feedback on both seats over a blind button replay.
+inline constexpr const char *ffLatches[] = {
+    "batteryButton", "apuGenButton", "leftGenButton", "rightGenButton",
+    "leftBusTieButton", "rightBusTieButton", "leftBackupGenButton", "rightBackupGenButton",
+    "cabinUtilButton", "cabinPassButton", "hydEngLeftButton", "hydEngRightButton",
+    "hydElecC1Button", "hydElecC2Button", "leftPackButton", "rightPackButton",
+    "leftEngBleedButton", "rightEngBleedButton", "apuEngBleedButton", "leftBleedIslnButton",
+    "centerBleedIslnButton", "rightBleedIslnButton", "leftTrimAirButton", "rightTrimAirButton",
+    "recircFansButton", "recircFansLowerButton", "gasperButton", "humidButton", "equipCoolButton",
+    "fwdOutflowButton", "aftOutflowButton",
+    "fuelCenterLPumpSwitch", "fuelCenterRPumpSwitch", "fuelLeftFwdPumpSwitch", "fuelLeftAftPumpSwitch",
+    "fuelRightFwdPumpSwitch", "fuelRightAftPumpSwitch", "fuelAuxPumpSwitch",
+    "fuelCenterCrossAftSwitch", "fuelCenterCrossFwdSwitch"};
+inline bool ffLatch(std::string_view label) {
+    for (auto stem : ffLatches)
+        if (label == stem)
+            return true;
+    return false;
+}
+inline bool ffLatchAnimation(std::string_view path) {
+    constexpr std::string_view prefix = "1-sim/ckpt/", suffix = "/anim";
+    return path.size() > prefix.size() + suffix.size() && path.substr(0, prefix.size()) == prefix &&
+           path.substr(path.size() - suffix.size()) == suffix &&
+           ffLatch(path.substr(prefix.size(), path.size() - prefix.size() - suffix.size()));
+}
+inline constexpr const char *ffTemperatures[] = {
+    "ckptTempSwitch", "lwrFwdTempSwitch", "lwrFwtTempSwitch", "mainFwdCargoTempSwitch", "mainAftCargoTempSwitch"};
+inline constexpr const char *ffNavKeys[] = {"Menu", "Prev", "PgUp", "PgDown", "Up", "Down", "Left", "Right"};
+
+// These keys may select a page action. Independent, short-lived permission
+// is required, in addition to ordinary navigation. No arbitrary key codes.
+inline constexpr const char *ffEfbActions[] = {
+    "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8",
+    "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8",
+    "Ent", "Xfr", "Less", "More", "On"};
+
+// Explicit local pairs, with the physical cover before the guarded switch.
+// They never participate in initial state transfer or relative commands.
+struct FFGuard {
+    const char *cover, *selector;
+    int hi = 1;
+};
+inline constexpr FFGuard ffGuards[]{
+    {"backupWindowHeatLCover", "backupWindowHeatLSwitch"},
+    {"backupWindowHeatRCover", "backupWindowHeatRSwitch"},
+    {"fltControlTailHydValvePowerLCover", "fltControlTailHydValvePowerLSwitch"},
+    {"fltControlTailHydValvePowerCCover", "fltControlTailHydValvePowerCSwitch"},
+    {"fltControlTailHydValvePowerRCover", "fltControlTailHydValvePowerRSwitch"},
+    {"fltControlWingHydValvePowerLCover", "fltControlWingHydValvePowerLSwitch"},
+    {"fltControlWingHydValvePowerCCover", "fltControlWingHydValvePowerCSwitch"},
+    {"fltControlWingHydValvePowerRCover", "fltControlWingHydValvePowerRSwitch"},
+    {"eecModeLSwitchCover", "eecModeLSwitch"}, {"eecModeRSwitchCover", "eecModeRSwitch"},
+    {"stabLeftCutoutCover", "stabLeftCutoutSwitch"}, {"stabRightCutoutCover", "stabRightCutoutSwitch"},
+    {"emerLightCover", "emerLightSwitch", 2}
+};
 
 // Simultaneous operations on opposite sides have different fields. These
 // continuous controls require writable /stat; /anim is never written.
@@ -107,6 +168,8 @@ template <class Add> inline void ffStepPairs(Add add) {
     for (auto &s : ffSelectors)
         if (s.steps)
             add(s.name, "_switch", s.name, s.xp);
+    for (auto name : ffTemperatures)
+        add(name, "_switch", name, "");
     for (auto name : ffPanelRotaries)
         add(name, "_rotary", name, "");
     for (auto name :
@@ -147,6 +210,9 @@ inline void preferFFControls(const Fields &fields, const Actions &actions, Mask 
         if (entry != ids.end())
             common.at(entry->second) = 0;
     };
+    for (auto stem : ffLatches)
+        if (enabled(stem))
+            disable(std::string("1-sim/command/") + stem + "_button");
     for (auto &s : ffSelectors)
         if (*s.xp && enabled(s.name))
             disable(s.xp);

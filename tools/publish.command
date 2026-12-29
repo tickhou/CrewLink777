@@ -1,38 +1,40 @@
 #!/usr/bin/env bash
-# Run in the original checkout, after verifying the test build.
+# Explicit first release only. No force pushes or replacement uploads.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export GH_PAGER=cat
-gh="$(command -v gh || true)"
-if [[ -z "$gh" ]]; then
-  for tool in "$PWD"/.build/gh_*/bin/gh; do
-    if [[ -x "$tool" ]]; then gh="$tool"; break; fi
-  done
+tag=v0.17.0-alpha.1
+release="${CREW_RELEASE_DIR:-dist/release}"
+if [[ ${1:-} != --check && ${1:-} != --publish ]]; then
+    echo 'Use --check for local verification or --publish OWNER for a new public repository.'
+    exit 2
 fi
-if [[ ! -x "$gh" ]]; then echo "Install GitHub CLI from https://cli.github.com/ first."; exit 1; fi
-test -z "$(git status --porcelain)" || { echo "Uncommitted files. Review the checkout first."; exit 1; }
-tag=v0.6.0-alpha.1
-archive=dist/CrewLink777-$tag.zip
-(cd dist && shasum -a 256 -c "../$archive.sha256")
-for member in CrewLink777/mac_x64/CrewLink777.xpl CrewLink777/win_x64/CrewLink777.xpl; do
-  unzip -p "$archive" "$member" | cmp - "dist/$member"
-done
-if ! "$gh" auth status --hostname github.com >/dev/null 2>&1; then
-  "$gh" auth login --hostname github.com --git-protocol https --web --skip-ssh-key --clipboard=false
-fi
-owner="$("$gh" api user --jq .login)"
+test "$(git branch --show-current)" = main
+test -z "$(git status --porcelain)" || { echo 'Uncommitted work. Review the checkout first.'; exit 1; }
+sha=$(git rev-parse HEAD)
+python3 tools/release_assets.py check "$release"
+if [[ "$1" == --check ]]; then exit 0; fi
+owner="${2:?Pass the intended GitHub login}"
+[[ "$owner" =~ ^[a-zA-Z0-9-]+$ ]] || exit 2
+export GH_HOST=github.com GH_PAGER=cat GH_PROMPT_DISABLED=1
+gh="${CREW_GH:-$(command -v gh || true)}"
+test -x "$gh" || { echo 'GitHub CLI required.'; exit 1; }
+test "$("$gh" api user --jq .login)" = "$owner"
 repo="$owner/CrewLink777"
 url="https://github.com/$repo.git"
 if ! git remote get-url origin >/dev/null 2>&1; then
-  "$gh" repo create "$repo" --private --description 'Experimental two-seat shared cockpit for FlightFactor 777 v2 and selected X-Plane aircraft'
-  git remote add origin "$url"
+    "$gh" repo create "$repo" --public --description 'Shared cockpit plugin for X-Plane and a browser FO station for FlightFactor 777 v2. Experimental offline testing on macOS and Windows.'
+    git remote add origin "$url"
+    git config --local crewlink.created "$repo"
 fi
+test "$(git config --local --get crewlink.created)" = "$repo"
 test "$(git remote get-url --push origin)" = "$url"
-test "$("$gh" repo view "$repo" --json visibility -q .visibility)" = PRIVATE
-git -c credential.helper= -c "credential.helper=!\"$gh\" auth git-credential" push -u origin main
-sha=$(git rev-parse main)
+test "$("$gh" api "repos/$repo" --jq '.visibility')" = public
+export CREW_GH="$gh"
+git -c credential.helper= -c 'credential.helper=!"$CREW_GH" auth git-credential' push -u origin main
 test "$("$gh" api "repos/$repo/commits/main" --jq .sha)" = "$sha"
-if ! "$gh" release view "$tag" -R "$repo" >/dev/null 2>&1; then
-  "$gh" release create "$tag" "$archive" "$archive.sha256" -R "$repo" --target "$sha" --prerelease --title "CrewLink 777 $tag" --notes "Offline test build for Windows x64 and macOS Universal. Includes FF 777 v2, selected Laminar aircraft and a partial ToLiss A321 profile. Use matching protocol 8 builds and follow the offline checklist. Live FF and VATSIM operation remain unverified."
-fi
+assets=()
+while read -r hash name; do assets+=("$release/$name"); done < "$release/SHA256SUMS"
+"$gh" release create "$tag" -R "$repo" --target "$sha" --prerelease \
+    --title "CrewLink 777 $tag · Offline ground testing" --notes-file CHANGELOG.md \
+    "$release/SHA256SUMS" "${assets[@]}"
 "$gh" release view "$tag" -R "$repo" --json url,assets --jq '{url,assets:[.assets[].name]}'

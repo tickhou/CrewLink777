@@ -94,31 +94,235 @@ inline constexpr const char *systemLamps[] = {"batteryOFF",
                                               "fuelRightPumpFwdPRESS",
                                               "fuelCenterPumpLeftPRESS",
                                               "fuelCenterPumpRightPRESS"};
-// Compare the page title and scratchpad independently on the corresponding
-// unit. Ignore the live data rows, e.g. fuel predictions and changing ETAs.
+// Compare only stable, visible data on the corresponding FF display.
 struct CduCheck {
     uint8_t power = unknown;
-    uint32_t title = 0, scratch = 0, fixes = 0;
+    uint32_t title = 0, scratch = 0, fixes = 0, fields = 0;
+    // The high nibble identifies the layout. Zero means unavailable.
+    enum Layout : uint32_t {
+        limits = 0x40000000u, routeData = 0x80000000u, perfData = 0xc0000000u,
+        identData = 0x10000000u, terminalData = 0x20000000u, vnavData = 0x30000000u,
+        takeoffData = 0x50000000u, fixData = 0x60000000u, holdData = 0x70000000u,
+        thrustData = 0x90000000u, approachData = 0xa0000000u
+    };
+    using Sizes = std::array<int, 14 * 24>;
     // Local snapshot only. Send the selected prompt with the physical key,
     // never the screen text. Slot order is L1..L6, R1..R6.
     std::array<uint32_t, 12> uplink{};
-    void readPrompts(const char *screen, int h, int w, bool center = false) {
-        uplink = {};
-        fixes = 0;
-        if (h != 14 || w < 20 || w > 64)
-            return;
-        auto clean = [](const char *p, int size) {
-            string value;
-            for (int i = 0; i < size; i++) {
-                char ch = p[i];
-                if (ch >= 'a' && ch <= 'z')
-                    ch = char(ch - 'a' + 'A');
-                if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
-                    value += ch;
+    bool execReadable = false;
+    // Same CDU, same LEGS page only. 0 = unavailable, 1..5 = highlighted
+    // identifier row, 6 = readable but none in magenta on this page.
+    uint8_t magenta = 0;
+    static string clean(const char *p, int length) {
+        string value;
+        for (int i = 0; i < length; i++) {
+            char ch = p[i];
+            if (ch >= 'a' && ch <= 'z')
+                ch = char(ch - 'a' + 'A');
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
+                value += ch;
+        }
+        return value;
+    }
+    void digest(Layout kind, const string &list) {
+        if (!list.empty())
+            fields = kind | (checksum(list.data(), int(list.size())) & 0x0fffffffu);
+    }
+    // On a 24-column LEGS row ignore the <CTR> marker, keep Mach
+    // decimals and A/B/S qualifiers, and treat absent predictions like blanks.
+    static bool appendLimits(const char *line, const int *sizes, string &out) {
+        int slash = 12;
+        while (slash < 24 && line[slash] != '/')
+            ++slash;
+        if (slash == 24) {
+            out += "/|";
+            return true;
+        }
+        int start = slash;
+        while (start > 8 && line[start - 1] == ' ')
+            --start;
+        while (start > 8 && ((line[start - 1] >= '0' && line[start - 1] <= '9') || line[start - 1] == '.'))
+            --start;
+        for (int j = start; j < 24; ++j) {
+            char c = line[j];
+            if (j == slash) {
+                out += '/';
+                continue;
             }
-            return value;
+            if (c == ' ' || !c || c == '-')
+                continue;
+            if (((c < '0' || c > '9') && c != '.' && c != 'F' && c != 'L' && c != 'A' &&
+                 c != 'B' && c != 'S') || (sizes[j] != 1 && sizes[j] != 2))
+                return false;
+            if (sizes[j] == 1)
+                out += c;
+        }
+        out += '|';
+        return true;
+    }
+    // Only called for complete 14 x 24 displays. Page number and ACT / MOD
+    // remain part of the separate title check even when stripped for parsing.
+    void readFmc(string page, const char *screen, const Sizes *size) {
+        while (!page.empty() && page.back() >= '0' && page.back() <= '9')
+            page.pop_back();
+        auto ends = [&](const string &name) {
+            return page.size() >= name.size() &&
+                   page.compare(page.size() - name.size(), name.size(), name) == 0;
         };
+        auto label = [&](int row, int col = 0, int n = 12) {
+            return clean(screen + (row - 1) * 24 + col, n);
+        };
+        string values;
+        // Keep positions and punctuation so swapped sides, decimal places
+        // and runway offsets remain distinct. No text leaves this function.
+        auto add = [&](int row, int col, int n, bool largeDigits = false) {
+            values += char('A' + row);
+            values += char('A' + col);
+            for (int i = row * 24 + col; i < row * 24 + col + n; ++i) {
+                char c = screen[i];
+                if (largeDigits && (!size || (*size)[i] != 1 || c < '0' || c > '9'))
+                    continue;
+                if (c > ' ' && c <= '~')
+                    values += c;
+            }
+            values += '|';
+        };
+        // The selection is marked inboard of the procedure or thrust name.
+        // Ignore unselected choices, which can reappear on revisiting the page.
+        auto selections = [&](int first) {
+            for (int row = first; row <= 10; row += 2) {
+                string line(screen + 24 * row, 24);
+                for (int i = 0; i <= 19; ++i) {
+                    if (line[i] != '<' || (line.compare(i, 5, "<SEL>") && line.compare(i, 5, "<ACT>") &&
+                                           line.compare(i, 5, "<ARM>")))
+                        continue;
+                    values += i < 10 ? "L" : "R";
+                    values.append(line, i, 5);
+                    // The same selected entry can move to another row when
+                    // FF relists all choices after the page is reopened.
+                    int start = i < 10 ? 0 : i + 5;
+                    int end = i < 10 ? i : 24;
+                    for (int j = start; j < end; ++j)
+                        if (line[j] > ' ' && line[j] <= '~')
+                            values += line[j];
+                    values += '|';
+                }
+            }
+        };
+        if (page == "IDENT") {
+            // Deliberately exclude the inactive database and software IDs.
+            for (int row : {2, 4, 6, 8, 10}) {
+                if (label(row) == "NAVDATA")
+                    add(row, 0, 11);
+                if (label(row, 12) == "ACTIVE")
+                    add(row, 11, 13);
+            }
+            digest(identData, values);
+        } else if (page == "DEPARRINDEX") {
+            for (int row : {2, 4, 6, 8})
+                add(row, 0, 24);
+            digest(terminalData, values);
+        } else if (ends("DEPARTURES") || ends("ARRIVALS")) {
+            auto header = label(2, 0, 24);
+            if (header.find("SIDS") == string::npos && header.find("STARS") == string::npos &&
+                header.find("RUNWAYS") == string::npos && header.find("APPROACHES") == string::npos &&
+                header.find("TRANS") == string::npos)
+                return;
+            values = header.find("RTE1") != string::npos ? "1"
+                     : header.find("RTE2") != string::npos ? "2"
+                                                          : "-";
+            selections(2);
+            digest(terminalData, values);
+        } else if (page == "FIXINFO" || page == "FIXINFORMATION") {
+            if (label(2).rfind("FIX", 0) != 0)
+                return;
+            // Only the fix identifier and the three entered BRG/DIS pairs.
+            // The adjacent bearing FROM the aircraft, ETA, DTG and ALT vary.
+            int end = 0;
+            while (end < 7 && screen[48 + end] == ' ')
+                ++end;
+            while (end < 7 && screen[48 + end] != ' ')
+                ++end;
+            add(2, 0, end);
+            if (label(4).rfind("BRGDIS", 0) == 0)
+                for (int row : {4, 6, 8}) {
+                    const char *line = screen + 24 * row;
+                    int endPair = 0;
+                    while (endPair < 5 && line[endPair] != '/')
+                        ++endPair;
+                    if (endPair == 5)
+                        continue;
+                    int distance = ++endPair;
+                    while (distance < 8 && line[distance] == ' ')
+                        ++distance;
+                    while (distance < 8 && line[distance] >= '0' && line[distance] <= '9')
+                        ++distance;
+                    // A neighbouring ETA may start in column eight. Never
+                    // retain a partial time as the distance of a radial.
+                    if (line[distance] == ' ' || line[distance] == 0)
+                        endPair = distance;
+                    add(row, 0, endPair);
+                }
+            digest(fixData, values);
+        } else if (page == "RTE1HOLD" || page == "RTE2HOLD" || page == "HOLD") {
+            for (int row : {2, 4, 6, 8, 10}) {
+                auto left = label(row), right = label(row, 12);
+                if (left == "FIX" || left == "PROCHOLD" || left == "HOLDAT" || left == "QUADRADIAL" ||
+                    left == "INBDCRSDIR" || left == "LEGTIME" || left == "LEGDIST")
+                    add(row, 0, 12);
+                if (right == "SPDTGTALT" || right == "EFCTIME")
+                    add(row, 12, 12);
+            }
+            digest(holdData, values);
+        } else if (page == "TAKEOFFREF" || page == "TAKEOFFREFUPLINK") {
+            for (int row : {2, 4, 6, 8, 10}) {
+                auto left = label(row), right = label(row, 12);
+                if (left.rfind("RWYPOS", 0) == 0)
+                    add(row, 0, 8); // Exclude the adjacent live gross weight.
+                else if (left == "FLAPS" || left == "THRUST" || left == "CG" || left == "CGTRIM" ||
+                         left == "WIND" || left == "SLOPECOND" || left == "ALTNTHRUST")
+                    add(row, 0, 12);
+                if (right == "EOACCELHT" || right == "ACCELHT" || right == "THRREDUCTION")
+                    add(row, 12, 12);
+                // FF shows calculated reference speeds in small font.
+                if (right == "V1" || right == "VR" || right == "V2" || right == "REFV1" ||
+                    right == "REFVR" || right == "REFV2")
+                    add(row, 18, 6, true);
+            }
+            digest(takeoffData, values);
+        } else if (page == "THRUSTLIM") {
+            if (label(2).rfind("SEL", 0) == 0)
+                add(2, 0, 5); // Assumed temperature, excluding actual OAT and N1.
+            selections(4);
+            digest(thrustData, values);
+        } else if (page == "APPROACHREF") {
+            for (int row : {2, 4, 6, 8, 10})
+                if (label(row, 12) == "FLAPSPEED")
+                    add(row, 12, 12);
+            digest(approachData, values);
+        } else if (ends("CLB") || ends("CRZ") || ends("DES") || page == "VNAV") {
+            // Avoid ECON predictions, step recommendations, fuel and ETAs.
+            for (int row : {2, 4, 6, 8, 10}) {
+                auto left = label(row), right = label(row, 12);
+                if (left == "CRZALT" || left == "SELSPD" || left == "SPDRESTR" ||
+                    left == "SPDTRANS" || left == "EDAT")
+                    add(row, 0, 12);
+                if (right == "TRANSALT" || right == "TRANSLVL")
+                    add(row, 12, 12);
+            }
+            digest(vnavData, values);
+        }
+    }
+    void readPrompts(const char *screen, int h, int w, bool center = false,
+                     const Sizes *size = nullptr, const Sizes *colors = nullptr) {
+        uplink = {};
+        magenta = 0;
+        execReadable = false;
+        fixes = fields = 0;
+        if (!screen || h != 14 || w < 20 || w > 64)
+            return;
         auto page = clean(screen, w);
+        execReadable = w == 24 && !page.empty();
         // Match the title, adjacent row label, and selected side of a service
         // line. Only this short tag crosses the wire, never the text itself.
         if (center && w == 24) {
@@ -138,15 +342,25 @@ struct CduCheck {
         if (active)
             page.erase(0, 3);
         unsigned route = page.rfind("RTE1", 0) == 0 ? 1 : page.rfind("RTE2", 0) == 0 ? 2 : 0;
-        // Only compare the five visible left-hand fix identifiers on a
-        // recognized LEGS page. Predictions, scratchpad and coordinates are
-        // separate. Never reconstruct, inject or execute a route from this.
+        // FF displays constraints in normal type and predictions in small
+        // type. A speed and an altitude on the same line can differ in size.
         if (w == 24 && (page.rfind("RTE1LEGS", 0) == 0 || page.rfind("RTE2LEGS", 0) == 0 ||
                         page.rfind("LEGS", 0) == 0)) {
-            string list;
+            string list, constraints;
+            bool sizesOK = size != nullptr;
+            bool colorsOK = colors != nullptr, coloredFix = false;
+            uint8_t marker = 6;
             int count = 0;
             for (int row : {2, 4, 6, 8, 10}) {
                 const char *line = screen + row * w;
+                auto discontinuity = [](const char *p) {
+                    constexpr char marker[] = "DISCONTINUITY";
+                    return std::search(p, p + 24, marker, marker + sizeof(marker) - 1) != p + 24;
+                };
+                if (discontinuity(line - w) || discontinuity(line)) {
+                    list += "DISCONTINUITY";
+                    count++;
+                }
                 int start = 0;
                 while (start < 3 && (line[start] == ' ' || line[start] == '<' || line[start] == '>'))
                     ++start;
@@ -154,18 +368,89 @@ struct CduCheck {
                 while (end < 10 &&
                        ((line[end] >= 'A' && line[end] <= 'Z') || (line[end] >= '0' && line[end] <= '9')))
                     ++end;
-                if (end - start >= 2 && end - start <= 7 && (line[end] == ' ' || line[end] == 0)) {
+                if (line[start] == '(') {
+                    while (end < 10 && line[end] != ')')
+                        ++end;
+                    if (end < 10 && end > start + 1) {
+                        list.append(line + start, end - start + 1);
+                        count++;
+                    }
+                } else if (end - start >= 2 && end - start <= 7 && (line[end] == ' ' || line[end] == 0)) {
                     list.append(line + start, end - start);
                     count++;
+                    if (colorsOK) {
+                        // FF cduDatarefs.txt defines MAGENTA = 2. Do not
+                        // include predictions, adjacent arrows or constraints.
+                        const int ink = (*colors)[row * w + start];
+                        for (int col = start; col < end; ++col)
+                            if (ink < 1 || ink > 6 || (*colors)[row * w + col] != ink)
+                                colorsOK = false;
+                        if (ink == 2) {
+                            if (marker != 6)
+                                colorsOK = false;
+                            marker = uint8_t(row / 2);
+                        }
+                        coloredFix = true;
+                    }
                 }
                 list += '|';
+                if (sizesOK)
+                    sizesOK = appendLimits(line, size->data() + row * w, constraints);
             }
+            if (coloredFix && colorsOK)
+                magenta = marker;
             if (count)
                 fixes = checksum(list.data(), int(list.size()));
+            if (sizesOK)
+                digest(limits, constraints);
+            return;
+        }
+        // Select fields by their visible labels. Ignore GR WT, fuel, ETA,
+        // flight number, company route names and datalink status messages.
+        auto half = [&](int row, int right) { return screen + row * w + right * 12; };
+        auto cell = [&](int row, int right) {
+            const char *p = half(row, right);
+            string value;
+            for (int i = 0; i < 12; ++i)
+                if (p[i] > ' ' && p[i] <= '~')
+                    value += p[i];
+            return value + '|';
+        };
+        if (w == 24 && page.rfind("PERFINIT", 0) == 0 &&
+            page.find_first_not_of("0123456789", 8) == string::npos) {
+            string values;
+            for (int row : {2, 4, 6, 8, 10})
+                for (int right : {0, 1}) {
+                    auto label = clean(half(row - 1, right), 12);
+                    if (label == "CRZALT" || label == "COSTINDEX" || label == "ZFW" ||
+                        label == "RESERVES" || label == "MINFUELTEMP" || label == "CRZCG" ||
+                        label == "STEPSIZE")
+                        values += label + "=" + cell(row, right);
+                }
+            if (!values.empty())
+                digest(perfData, values);
+            return;
+        }
+        if (w == 24 && (!route || page.find("HOLD") != string::npos)) {
+            readFmc(page, screen, size);
             return;
         }
         if (!route || page.find("LEGS") != string::npos || page.find("DATA") != string::npos)
             return;
+        if (w == 24 && page.find_first_not_of("0123456789", 4) == string::npos) {
+            auto left = clean(half(1, 0), 12), right = clean(half(1, 1), 12);
+            if (left == "ORIGIN" && (right == "DEST" || right == "DESTINATION")) {
+                auto values = cell(2, 0) + cell(2, 1);
+                if (clean(half(3, 0), 12) == "RUNWAY")
+                    values += cell(4, 0);
+                digest(routeData, values);
+            } else if (left == "VIA" && right == "TO") {
+                string values;
+                for (int row : {2, 4, 6, 8, 10})
+                    values += cell(row, 0) + cell(row, 1);
+                digest(routeData, values);
+            }
+        }
         for (int i = 0; i < 12; i++) {
             auto value = clean(screen + w * (2 + 2 * (i % 6)) + (i / 6) * (w / 2), w / 2);
             int action = value == "REQUEST" || value == "RTEREQUEST" ? 1
@@ -187,11 +472,26 @@ struct CduCheck {
         w.u32(title);
         w.u32(scratch);
         w.u32(fixes);
+        w.u32(fields);
+        w.u8(magenta);
     }
     static CduCheck read(Reader &r) {
         auto power = r.u8();
         check(power <= 1 || power == unknown, "Invalid CDU status");
-        return {uint8_t(power), r.u32(), r.u32(), r.u32()};
+        CduCheck result{uint8_t(power), r.u32(), r.u32(), r.u32(), r.u32()};
+        auto marker = r.u8();
+        check(!marker || (marker <= 6 && power == 1 && result.fixes), "Invalid LEGS marker");
+        result.magenta = uint8_t(marker);
+        return result;
+    }
+    // Snapshot the display BEFORE the local EXEC. The packet's next motion
+    // sample may already say ACT instead of MOD.
+    uint32_t execPrompt() const {
+        if (power != 1 || !execReadable || !title || !scratch)
+            return 0;
+        Writer snapshot;
+        write(snapshot);
+        return checksum(snapshot.b.data(), int(snapshot.b.size()));
     }
     string compare(const CduCheck &p) const {
         if (power == unknown || p.power == unknown)
@@ -204,6 +504,24 @@ struct CduCheck {
             return "PAGE";
         if (fixes && p.fixes && fixes != p.fixes)
             return "LEGS FIXES";
+        if (magenta && p.magenta && magenta != p.magenta)
+            return "LEGS MAGENTA";
+        if (fields && p.fields && fields != p.fields) {
+            switch (fields & 0xf0000000u) {
+            case limits: return "LEGS LIMITS";
+            case routeData: return "ROUTE";
+            case perfData: return "PERF INIT";
+            case identData: return "IDENT";
+            case terminalData: return "DEP ARR";
+            case vnavData: return "VNAV";
+            case takeoffData: return "TAKEOFF";
+            case fixData: return "FIX INFO";
+            case holdData: return "HOLD";
+            case thrustData: return "THRUST LIM";
+            case approachData: return "APPROACH REF";
+            default: return "PAGE";
+            }
+        }
         if (scratch && p.scratch && scratch != p.scratch)
             return "SCRATCHPAD";
         return {};
@@ -262,12 +580,20 @@ struct Motion {
     double lat = 0, lon = 0, alt = 0;
     std::array<float, 3> vel{}, rates{}, stick{};
     std::array<float, 4> q{1, 0, 0, 0};
-    std::array<float, 2> thrust{}, brakes{};
+    std::array<float, 4> thrust{};
+    std::array<float, 2> brakes{};
+    // Keep the original two slots on existing profiles. Extra slots are
+    // determined by the validated, identical local ACF on both sides.
+    static int thrustSlots(int engines) {
+        check(engines >= 1 && engines <= 4, "Invalid engine count");
+        return std::max(2, engines);
+    }
     Deck deck;
     std::array<float, 4> dials{};
     float trim = 0, mass = 0;
     bool ground = true, paused = false;
-    void write(Writer &w) const {
+    void write(Writer &w, int engines = 2) const {
+        const int slots = thrustSlots(engines);
         w.d(lat);
         w.d(lon);
         w.d(alt);
@@ -279,8 +605,8 @@ struct Motion {
             w.f(x);
         for (auto x : stick)
             w.f(x);
-        for (auto x : thrust)
-            w.f(x);
+        for (int i = 0; i < slots; ++i)
+            w.f(thrust[i]);
         for (auto x : brakes)
             w.f(x);
         for (auto x : dials)
@@ -295,7 +621,8 @@ struct Motion {
         w.u8(ground);
         w.u8(paused);
     }
-    static Motion read(Reader &r) {
+    static Motion read(Reader &r, int engines = 2) {
+        const int slots = thrustSlots(engines);
         Motion m;
         m.lat = r.d(-90, 90);
         m.lon = r.d(-180, 180);
@@ -314,8 +641,8 @@ struct Motion {
             x /= std::sqrt(norm);
         for (auto &x : m.stick)
             x = r.f(-1, 1);
-        for (auto &x : m.thrust)
-            x = r.f(-1, 1.5);
+        for (int i = 0; i < slots; ++i)
+            m.thrust[i] = r.f(-1, 1.5);
         for (auto &x : m.brakes)
             x = r.f(0, 1);
         for (auto &x : m.dials)
@@ -353,6 +680,8 @@ struct Datum {
     string label, path, alternate;
     float lo, hi, eps;
     bool discrete;
+    enum : uint8_t { Normal, Cover, Protected };
+    uint8_t guard = Normal;
     bool valid(float v) const {
         if (!(v >= lo && v <= hi) || (discrete && std::round(v) != v))
             return false;
@@ -394,7 +723,7 @@ inline std::vector<Datum> fields() {
         // Direct-only controls include spring returns and guarded switches.
         bool three = name == "apuSwitch" || name == "eecStartLeftSwitch" || name == "eecStartRightSwitch" ||
                      name == "standbyPowerSwitch" || name == "indLightTestSwitch";
-        panel(name, three ? 2 : 1, name != "ckptTempSwitch");
+        panel(name, three ? 2 : 1, true);
     };
     for (auto name : {"landingLightLeftSwitch",
                       "landingLightNoseSwitch",
@@ -452,7 +781,6 @@ inline std::vector<Datum> fields() {
                       "stormLightSwitch",
                       "floorLgtSwitch",
                       "indLightTestSwitch",
-                      "ckptTempSwitch",
                       "cargoTempSelLSwitch",
                       "cargoTempSelRSwitch",
                       "standbyPowerSwitch",
@@ -509,8 +837,29 @@ inline std::vector<Datum> fields() {
     for (auto name : {"windowHandleLeft", "windowHandleRight", "landAltPull", "cameraLtsSwitch"})
         panel(name, 1, true);
     for (auto name : {"leftMapLightX", "leftMapLightY", "rightMapLightX", "rightMapLightY", "leftVentX",
-                      "leftVentY", "rightVentX", "rightVentY", "lwrFwdTempSwitch", "lwrFwtTempSwitch"})
+                      "leftVentY", "rightVentX", "rightVentY"})
         panel(name);
+    for (auto name : ffTemperatures)
+        panel(name, 360);
+    for (auto name : ffLatches)
+        if (!ffSelector(name)) // Fuel latches already occupy their original selector slots.
+            panel(name, 1, true);
+    for (auto name : {"efisCtrlSwitchL", "efisCtrlSwitchR", "atcAntSwitch", "mdFlowSwitch"})
+        panel(name, 1, true);
+    for (auto name : {"windowFLshield", "windowFRshield", "windowLFshield",
+                      "windowLLshield", "windowRFshield", "windowRRshield"})
+        panel(name, .5f, false, -.5f);
+    for (auto name : {"smallTableLeft", "smallTableRight", "leftPaperHolder", "rightPaperHolder",
+                      "stowage1Right", "stowage2Right", "stowageBack", "stowageLeft",
+                      "stowageUpper1Left", "stowageUpper1Right", "stowageUpper2Left", "stowageUpper2Right",
+                      "stowageUpperBack", "phonePanel", "printerCover", "door"})
+        panel(name);
+    for (const auto &item : ffGuards) {
+        panel(item.cover, 1, true);
+        v.back().guard = Datum::Cover;
+        panel(item.selector, float(item.hi), true);
+        v.back().guard = Datum::Protected;
+    }
     const string gauge = "sim/cockpit2/gauges/actuators/";
     v.push_back({"STBY BARO", gauge + "barometer_setting_in_hg_stby", "", 22, 33, .0005f, false});
     v.push_back({"CAPT BARO MIN", gauge + "baro_altimeter_bug_ft_pilot", "", -1000, 16000, .1f, false});
@@ -522,8 +871,14 @@ inline std::vector<Datum> fields() {
 }
 struct Action {
     string label, path, button;
-    bool groundHold = false;
+    bool groundHold = false, efbNav = false, efbAction = false;
 };
+// FF's backup keypad uses B for the centre display (C).
+inline int cduExecUnit(const string &label) {
+    if (label.size() != 10 || label.compare(0, 4, "CDU ") || label.compare(5, 5, " exec"))
+        return -1;
+    return label[4] == 'L' ? 0 : label[4] == 'R' ? 1 : label[4] == 'B' ? 2 : -1;
+}
 inline int cduSlot(const string &label) {
     if (label.size() != 9 || label.compare(0, 4, "CDU ") || label[5] != ' ' || label[7] != 'K' ||
         label[8] < '1' || label[8] > '6')
@@ -551,6 +906,18 @@ inline std::vector<Action> actions() {
           "hydEngRight", "hydElecC1", "hydElecC2",   "togaLeft",     "togaRight",     "apDiscLeft",
           "apDiscRight", "cptMaster", "foMaster"})
         push(name, string(name) + "Button");
+    push("Alternate ventilation", "altnVentButton");
+    // The two sets have separate permission gates on capture and receipt.
+    for (auto side : {"Left", "Right"})
+        for (auto key : ffNavKeys) {
+            push(string("EFB ") + side + " " + key, string("efb") + side + key + "Button");
+            v.back().efbNav = true;
+        }
+    for (auto side : {"Left", "Right"})
+        for (auto key : ffEfbActions) {
+            push(string("EFB ") + side + " " + key, string("efb") + side + key + "Button");
+            v.back().efbAction = v.back().efbNav = true;
+        }
     push("MCP speed intervention", "mcpSpdPush");
     push("MCP altitude intervention", "mcpAltPush");
     for (auto side : {"L", "R", "B"}) {
@@ -602,6 +969,9 @@ inline std::vector<Action> actions() {
     push("CAPT YOKE AP DISC", "leftYokeApDiscButton");
     push("FO YOKE AP DISC", "rightYokeApDiscButton");
     push("AIR COND RESET", "airCondReset");
+    for (auto name : ffLatches)
+        if (ffSelector(name))
+            push(name, name);
     auto rotaryPush = [&](string label, string name, string anim) {
         v.push_back({label, "1-sim/command/" + name + "_push", "1-sim/ckpt/" + anim + "/anim"});
     };
@@ -627,12 +997,29 @@ struct Register {
     float observed = 0;
     double quietUntil = 0;
     bool initialized = false;
+    bool awaitingFeedback(float value, double t, const Datum &d) const {
+        // Direct COM writes have an exact integer readback. Once it matches,
+        // the next sample may already be a crew retune. Animated selectors
+        // can pass through their target and still need the full guard.
+        if (t >= quietUntil)
+            return false;
+        return value != observed ||
+               (d.label != "COM1" && d.label != "COM1 STBY" && d.label != "COM2" && d.label != "COM2 STBY");
+    }
     bool edit(bool host, float value, double t, const Datum &d) {
+        if (!d.valid(value) || awaitingFeedback(value, t, d))
+            return false;
+        if (quietUntil > 0) {
+            // The first settled sample is a baseline, never a new edit.
+            observed = value;
+            quietUntil = 0;
+            return false;
+        }
         bool changed = initialized && std::abs(value - observed) > d.eps;
-        if (!initialized || changed || t < quietUntil)
+        if (!initialized || changed)
             observed = value;
         initialized = true;
-        if (!changed || t < quietUntil || !d.valid(value))
+        if (!changed)
             return false;
         revision = ((revision >> 1) + 1) * 2 + unsigned(host);
         return true;

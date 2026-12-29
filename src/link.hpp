@@ -12,6 +12,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -168,8 +169,8 @@ class RecordStream {
     }
     void init(const Bytes &secret, const Bytes &context) {
         reset();
-        auto key = mac(secret, "CL777/8/key/" + context);
-        auto nonce = mac(secret, "CL777/8/nonce/" + context);
+        auto key = mac(secret, "CL777/16/key/" + context);
+        auto nonce = mac(secret, "CL777/16/nonce/" + context);
         crypto_aead_init_x(&ctx, octets(key), octets(nonce));
         wipe(nonce);
         wipe(key);
@@ -206,6 +207,63 @@ inline sockaddr_in address(const string &ip, int port = Port) {
           "Enter a private LAN or VPN IPv4 address");
     return a;
 }
+inline bool tailIPv4(const string &ip) {
+    in_addr a{};
+    return ip.find('\0') == string::npos && inet_pton(AF_INET, ip.c_str(), &a) == 1 &&
+           (ntohl(a.s_addr) >> 22) == 0x191 && ip != "100.100.100.100";
+}
+
+// Optional local Tailscale SOCKS5 hop. Only the private IPv4 of a CrewLink
+// host and the fixed flight port are accepted. No domain lookup or auth data.
+struct TailDial {
+    enum State { Direct, Greeting, Response } state = Direct;
+    string request;
+    void prepare(const sockaddr_in &dest) {
+        check(ntohs(dest.sin_port) == Port && (ntohl(dest.sin_addr.s_addr) >> 22) == 0x191 &&
+                  ntohl(dest.sin_addr.s_addr) != 0x64646464, "Choose a Tailscale host");
+        request = string("\x05\x01\x00\x01", 4);
+        request.append(reinterpret_cast<const char *>(&dest.sin_addr.s_addr), 4);
+        request.append(reinterpret_cast<const char *>(&dest.sin_port), 2);
+        state = Greeting;
+    }
+    void connected(string &out) const {
+        if (state == Greeting)
+            out.append("\x05\x01\x00", 3);
+    }
+    bool ready(string &in, string &out) {
+        if (state == Direct)
+            return true;
+        if (state == Greeting) {
+            if (in.size() < 2)
+                return false;
+            check(in.size() == 2 && in[0] == 5 && in[1] == 0, "Check local Tailscale SOCKS5 service");
+            in.clear();
+            out += request;
+            state = Response;
+            return false;
+        }
+        if (in.size() < 4)
+            return false;
+        check(in[0] == 5 && in[1] == 0 && in[2] == 0, "Tailscale cannot reach Captain. Check sharing");
+        size_t size = 0;
+        if (in[3] == 1)
+            size = 10;
+        else if (in[3] == 4)
+            size = 22;
+        else {
+            check(in[3] == 3, "Invalid local proxy response");
+            if (in.size() < 5)
+                return false;
+            check(in[4] != 0, "Empty local proxy address");
+            size = 7 + uint8_t(in[4]);
+        }
+        if (in.size() < size)
+            return false;
+        in.erase(0, size); // the first CrewLink record may arrive in the same read
+        *this = {};
+        return true;
+    }
+};
 inline std::vector<string> interfaces() {
     std::vector<string> list;
     auto add = [&](sockaddr *a) {
@@ -240,7 +298,8 @@ inline std::vector<string> interfaces() {
     ifaddrs *head = nullptr;
     if (getifaddrs(&head) == 0) {
         for (auto p = head; p; p = p->ifa_next)
-            add(p->ifa_addr);
+            if (p->ifa_flags & IFF_UP)
+                add(p->ifa_addr);
         freeifaddrs(head);
     }
 #endif
@@ -297,6 +356,7 @@ inline void configure(Socket s) {
 // session keys on every connection. Only accept private addresses.
 class Link {
     Socket s = bad;
+    TailDial dial;
     string input, output, secret, challenge, proof;
     RecordStream outbound, inbound;
     uint32_t tx = 0, rx = 0;
@@ -313,7 +373,7 @@ class Link {
         auto c = "C/" + both, f = "F/" + both;
         outbound.init(secret, host ? c : f);
         inbound.init(secret, host ? f : c);
-        proof = mac(secret, "CL777/8/proof/" + both);
+        proof = mac(secret, "CL777/16/proof/" + both);
         wipe(secret);
     }
     void handshake(const Bytes &b) {
@@ -347,6 +407,7 @@ class Link {
             closeSocket(s);
         s = bad;
         stage = Off;
+        dial = {};
         tx = rx = 0;
         input.clear();
         output.clear();
@@ -359,11 +420,26 @@ class Link {
     bool open() const { return stage != Off; }
     bool paired() const { return stage == Ready; }
     bool listening() const { return stage == Listen; }
-    void start(bool host, const string &ip, const string &code, double t, int port = Port) {
+    // A loopback pair can bind port 0 and keep the OS-assigned socket open.
+    int listeningPort() const {
+        sockaddr_in a{};
+        socklen_t len = sizeof a;
+        check(listening() && getsockname(s, reinterpret_cast<sockaddr *>(&a), &len) == 0 && a.sin_port,
+              "No listening port");
+        return ntohs(a.sin_port);
+    }
+    void start(bool host, const string &ip, const string &code, double t, int port = Port,
+               uint16_t localSocks = 0) {
         stop();
         check(validCode(code), "Enter the 32-character pairing code");
         auto a = address(ip, port);
         try {
+            if (localSocks) {
+                check(!host && localSocks >= 1024 && localSocks != Port && port == Port && tailIPv4(ip),
+                      "Invalid Tailscale route");
+                dial.prepare(a);
+                a = address("127.0.0.1", localSocks);
+            }
             s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             check(s != bad, "Network unavailable");
             configure(s);
@@ -382,6 +458,8 @@ class Link {
                 int r = connect(s, reinterpret_cast<sockaddr *>(&a), sizeof a);
                 check(r == 0 || again(), "Check IP and VPN connection");
                 stage = r == 0 ? WaitHello : Connecting;
+                if (r == 0)
+                    dial.connected(output);
             }
         } catch (...) {
             stop();
@@ -451,6 +529,7 @@ class Link {
                       error == 0,
                   "Cannot reach host. Check VPN/firewall");
             stage = WaitHello;
+            dial.connected(output);
         }
         flush();
         char buf[8192];
@@ -460,6 +539,10 @@ class Link {
         else
             check(n < 0 && again(), "Peer disconnected. Check pairing code");
         check(input.size() <= 24576, "Receive backlog");
+        if (!dial.ready(input, output)) {
+            flush();
+            return;
+        }
         for (int count = 0; count < 48 && input.size() >= 2; count++) {
             Reader header{input};
             size_t length = header.u16();

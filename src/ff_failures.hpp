@@ -1,12 +1,13 @@
 #pragma once
 #include "identity.hpp"
 #include <sstream>
+#include <map>
 
 namespace crew {
 // Manual comparisons of user-saved FF snapshots. No screen parsing, arbitrary
 // paths, reloads, writes to the aircraft, or simulated failures from a lamp.
 struct FFCheck {
-    enum Kind : uint8_t { Snapshot = 5, Scenario = 6 };
+    enum Kind : uint8_t { Snapshot = 5, Scenario = 6, SavedFmc = 15 };
     static constexpr size_t maximum = 2048;
     Bytes id, states;
     std::vector<string> names;
@@ -90,6 +91,29 @@ struct FFCheck {
               "FF is still saving. Try again");
         return raw;
     }
+    // FF can reorder uniquely named breakers when it writes a situation.
+    // Leave raw parsing in native order for the timer and field adapters.
+    // Duplicate labels must still occupy the same original slots.
+    static FFCheck comparable(const Bytes &raw) {
+        auto source = parseSnapshot(raw);
+        std::map<string, std::vector<size_t>> indices;
+        for (size_t i = 0; i < source.names.size(); ++i)
+            indices[source.names[i]].push_back(i);
+        FFCheck normalized;
+        Writer labels;
+        for (const auto &item : indices)
+            for (auto i : item.second) {
+                labels.str(item.first);
+                if (item.second.size() > 1) {
+                    labels.u8(0);
+                    labels.u16(uint16_t(i));
+                }
+                normalized.names.push_back(item.first);
+                normalized.states += source.states[i];
+            }
+        normalized.id = fingerprint(labels.b);
+        return normalized;
+    }
     static FFCheck snapshot(const std::filesystem::path &aircraft, const Identity &plane) {
         check(plane.ff(), "FF777 required");
         auto model = aircraft / "data" / "states" / ("xp" + std::to_string(plane.xp)) /
@@ -97,7 +121,7 @@ struct FFCheck {
         for (auto name : {"CLCHECK", "clcheck", "Clcheck"}) {
             auto folder = model / name;
             if (std::filesystem::is_directory(std::filesystem::symlink_status(folder)))
-                return parseSnapshot(readSaved(folder / "failures.state.ini", true));
+                return comparable(readSaved(folder / "failures.state.ini", true));
         }
         throw std::runtime_error("Save FF situation CLCHECK first");
     }
@@ -131,7 +155,7 @@ struct FFCheck {
     }
     bool ready() const { return id.size() == 32; }
     Bytes encode(Kind kind) const {
-        check(ready() && states.size() <= maximum && ((kind == Scenario) == states.empty()));
+        check(ready() && states.size() <= maximum && ((kind != Snapshot) == states.empty()));
         Writer w;
         w.u8(kind);
         w.b += id;
@@ -143,7 +167,7 @@ struct FFCheck {
         FFCheck value;
         value.id = r.bytes(32);
         auto count = r.u16();
-        check(count <= maximum && ((kind == Scenario) == (count == 0)), "Invalid FF comparison");
+        check(count <= maximum && ((kind != Snapshot) == (count == 0)), "Invalid FF comparison");
         value.states = r.bytes(count);
         r.end();
         return value;
@@ -169,6 +193,11 @@ struct FFReview {
                t - received < 90;
     }
     string result(FFCheck::Kind kind, double t) const {
+        if (kind == FFCheck::SavedFmc) {
+            if (!fresh(t) || std::abs(sent - received) > 30)
+                return "Both check fresh FMC saves within 30 s";
+            return local.id == peer.id ? "Saved FMC and equipment agree" : "Check saved FMC or equipment";
+        }
         bool snapshot = kind == FFCheck::Snapshot;
         if (!fresh(t))
             return snapshot ? "Both save CLCHECK and compare" : "Both compare saved scenarios";

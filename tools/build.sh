@@ -9,7 +9,7 @@ mkdir -p "$out/mac_x64" "$out/win_x64"
 if [[ ${1:-all} != win ]]; then
   mkdir -p .build
   clang -std=c99 -O2 -fvisibility=hidden -mmacosx-version-min=11.0 -arch arm64 -arch x86_64 -c third_party/monocypher/monocypher.c -o .build/crypto-mac.o
-  clang++ "${flags[@]}" -DAPL=1 -mmacosx-version-min=11.0 -arch arm64 -arch x86_64 -bundle src/plugin.cpp src/invite.mm .build/crypto-mac.o -framework AppKit -framework CoreGraphics -framework CoreText -framework CoreFoundation -F"$sdk/Libraries/Mac" -framework XPLM -framework OpenGL -o "$out/mac_x64/CrewLink777.xpl"
+  clang++ "${flags[@]}" -DAPL=1 -mmacosx-version-min=11.0 -arch arm64 -arch x86_64 -DCREW_TAILSCALE_MAC=1 -bundle src/plugin.cpp src/invite.mm src/tailscale_mac.mm .build/crypto-mac.o -framework AppKit -framework CoreGraphics -framework CoreText -framework CoreFoundation -F"$sdk/Libraries/Mac" -framework XPLM -framework OpenGL -o "$out/mac_x64/CrewLink777.xpl"
   codesign --force --sign - --timestamp=none "$out/mac_x64/CrewLink777.xpl"
   codesign --verify --strict --all-architectures "$out/mac_x64/CrewLink777.xpl"
 fi

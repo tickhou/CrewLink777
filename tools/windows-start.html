@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>CrewLink 777 · Windows 安装与联机</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f9;color:#182a42;font:16px/1.72 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1024px;margin:auto;padding:28px 24px 36px}
+header{background:#112e48;color:#f8fcff;border-radius:20px;padding:26px 30px}header small{color:#8ce1dc;letter-spacing:.1em;font-weight:650}header p{color:#d2e4f4;margin:4px 0}
+h1,h2,h3{line-height:1.35;margin:0}h1{font-size:clamp(25px,4vw,34px);margin:12px 0 7px}h2{font-size:21px;margin-bottom:12px}h3{font-size:17px}
+summary{cursor:pointer;font-weight:650;color:#115ca0}details[open]>summary{margin-bottom:12px}section{background:white;border-radius:18px;padding:22px 26px;margin-top:16px;border:1px solid #dce5ee}strong,b{font-weight:660}
+span{color:#06766b;font-variant-numeric:tabular-nums;padding-right:12px}
+a{color:#115ca0;text-underline-offset:3px}p{margin:8px 0}ul,ol{margin:0;padding-left:23px}li+li{margin-top:7px}
+code{font-family:Consolas,monospace;overflow-wrap:anywhere;color:#123f66}pre{margin:12px 0 6px;padding:12px 15px;background:#eef4fa;border-radius:10px;white-space:pre-wrap;line-height:1.55}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:22px}.grid>div{min-width:0}.grid>div+div{border-left:1px solid #dbe5ee;padding-left:22px}
+aside{background:#e7f7f4;border-left:3px solid #087e72;padding:12px 15px;margin:15px 0 0;border-radius:0 9px 9px 0}
+img{display:block;max-width:100%;height:auto;border-radius:11px;margin:10px 0}footer{color:#51647a;font-size:14px;padding:15px 8px 0}
+@media(max-width:760px){.grid{grid-template-columns:1fr;gap:14px}.grid>div+div{border:0;padding:15px 0 0;border-top:1px solid #dbe5ee}main{padding:10px}header,section{padding:18px}h2{font-size:19px}}
+@media print{main{padding:0}body{background:white;font-size:12px}section,header{break-inside:avoid}header,header p,header small{color:#102b40}section{padding:13px;margin-top:10px}}
+</style>
+<main>
+<header><small>CREWLINK 777　/　WINDOWS x64　·　@VERSION@</small>
+<h1>第一次和朋友一起飞</h1><p>适用于 X-Plane 12、FlightFactor 777 v2 和其他兼容飞机。下面以 Mac 机长、Windows 副驾为例。两边可以互换角色。</p></header>
+<section><h2><span>01</span>Windows 安装</h2>
+<ol><li>退出 X-Plane。右键点击 ZIP，选 <b>全部提取</b>，打开解压后的文件夹。</li>
+<li>找到安装 X-Plane 12 的目录。Steam 版可以从游戏库打开 X-Plane 12 的本地文件。</li>
+<li>只复制解压后名为 <b>CrewLink777</b> 的整个文件夹到 <b>Resources\plugins</b>。若已有旧版，先将旧文件夹移到插件目录外备份。最终文件位置如下。</li></ol>
+<pre><code>X-Plane 12\Resources\plugins\CrewLink777\win_x64\CrewLink777.xpl</code></pre>
+<p>路径中只出现一层 CrewLink777 文件夹。无需双击 .xpl，也不用复制到飞机目录。这个包包含 Windows 版插件。图文说明、日志查看器和可选的 <code>efb-touch</code> 浏览器扩展留在解压目录。建议两人都用 @VERSION@，配对时发送新邀请。配对本身无需更改排班或 SimBrief 时间。</p></section>
+<section><h2><span>02</span>选择你们的网络</h2>
+<div class="grid"><div><h3>同一个家庭 Wi-Fi 或有线局域网</h3>
+<p>两台电脑接入同一个允许设备互访的局域网，直接跳到第 03 步。机长选择自己正在使用的局域网 IPv4，例如 <code>192.168.1.24</code>。访客 Wi-Fi 可能隔离设备。</p></div>
+<div><h3>两个城市或国家</h3>
+<p>先按<a href="https://tailscale.com/docs/install/windows">官方步骤安装 Windows 版 Tailscale</a>，右键系统托盘图标，选 <b>Log in</b>，用自己的账号登录。Mac 端可用<a href="https://tailscale.com/docs/install/mac">系统 VPN 模式</a>，已配置 CrewLink 的 Mac 也可保留原有 Tailscale 用户空间代理。两边无需选择同一个上网出口。</p></div></div>
+<details><summary>异地第一次设置</summary><p>如果双方已有可互访的 Tailscale 网络，直接用它。否则先检查访问策略，仅让对方访问机长电脑的 TCP 49777，然后由机长在 <a href="https://console.tailscale.com/admin/machines">Machines</a> 选择自己的飞行电脑，按 <a href="https://tailscale.com/docs/features/sharing">Share</a> 私发邀请，副驾用自己的账号接受。只共享机长那一台电脑，不授予出口节点权限。设备共享可能让其他服务也可达。未限制权限前不要发出共享邀请。飞完可撤销设备共享。</p>
+<aside><b>异地时认准机长的 VPN 地址。</b> 常见为 100.64.0.0 至 100.127.255.255。只连同一个商业 VPN 节点并不能保证设备互访。已设置本地 Tailscale 代理的 Mac 机长可直接在 Plugins → CrewLink 777 选 Host via Tailscale。无需切换上网线路。</aside></details></section>
+<section><h2><span>03</span>在飞机上配对</h2>
+<p>先让双方 xPilot 保持离线。两台都加载同一机型、相同机模版本和导航数据，停在同一机位，拉好停留刹车。等待飞机初始化后，打开 <b>Plugins → CrewLink 777 → Open crew panel</b>。</p>
+<div class="grid"><div><h3>机长 · Captain</h3>
+<img src="data:image/png;base64,@CAPT@" alt="机长选择 LAN or VPN 和 Host &amp; copy invite 的面板示意">
+<p>点 <b>Refresh</b>，再点 <b>LAN or VPN</b> 旁的地址切换。确认地址后，按 <b>Host &amp; copy invite</b>，把整段邀请私发给副驾。图中为示例局域网地址。</p></div>
+<div><h3>副驾 · First Officer</h3>
+<img src="data:image/png;base64,@FO@" alt="副驾驶 Join from clipboard 按钮示意">
+<p>复制机长刚发的整段 CrewLink 邀请，在 <b>First Officer</b> 页点 <b>Join from clipboard</b>。连好后先在地面试一个灯光开关，确认两边都有反应。</p></div></div>
+<aside>设备共享邀请用于开通私网访问。CrewLink 邀请用于本次驾驶舱配对，含密钥，5 分钟内有效，失败或过期就重新生成。不要把两种邀请发到公开群里。</aside></section>
+<section><h2><span>04</span>配对完成，直接在 3D 驾驶舱操作</h2>
+<p>面板会自动收起。交接操纵时，点提示条或选 <b>Open crew panel</b> 回主页。副驾点 <b>Request control</b>，两人对齐操纵装置并口头确认，机长再点 <b>Give FO control</b>。等两边都显示副驾操纵后再接手。机长可按 <b>Take control</b> 收回操纵权。</p>
+<img style="width:100%;max-width:592px;margin-inline:auto" src="data:image/png;base64,@HOME@" alt="已连接的主画面，机长在飞，副驾刚刚调高 MCP 高度">
+<p><b>Review</b> 打开待核对的项目。按 <b>Back to cockpit</b> 隐藏面板，连接会保持。其他工具在 <b>Tools</b> 里。</p></section>
+<section><details><summary>载入 777 以外的飞机</summary><p>两边载入完全相同的飞机。插件自动匹配专用配置，其他符合条件的 XP12 陆上固定翼会显示 <b>Generic</b> 和一至四台发动机。换机后重新配对。两边的 XP 导航库和 CIFP 要一致，机模自带的数据库要自行核对。</p>
+<p>配对前对齐襟翼、灯光、应答机和无线电。先用防撞灯和航向旋钮试一下。机模专用按钮、FMC、EFB、起落架和内部故障可能需要分开操作。<b>Tools → Activity</b> 显示各台发动机的油门位置。</p></details></section>
+<section><details><summary>FF777 离线练习时怎样联动发动机故障</summary>
+<p>仅用于离线练习。两边都断开 xPilot，结束推车并关闭推车联动，停稳拉好停机刹车。打开 <b>Tools → Engine link → Engine follow / CAPT to FO</b>。两端都显示 <b>On</b>，就可以关面板了。通用 XP failures 可以保持关闭。</p>
+<p>如果打算让两套 FF 按同一倒计时出故障，先在 FF 各存一份无故障的 <b>CLCHECK</b>。机长选好左右侧、项目和分钟后，按 <b>Offer exercise with CAPT timers</b>。两人核对后都按 <b>Save new CLENGINE</b>。这会把机长其他故障的倒计时也带入新副本。确认两人都保存成功，断开 CrewLink，一起在 FF 加载 CLENGINE，再配对、开启联动。</p>
+<aside>副驾看到 <b>XP linked</b> 表示 XP 故障码已生效。请各自核对 EICAS 和 FF 的 FAILED ONLY。两端的 FF 可能在不同时间触发，无法保证所有内部故障都相同。完整图解见压缩包中的 CrewLink777-QuickStart.html。</aside></details></section>
+<section><details><summary>连不上时</summary>
+<ul><li><b>找不到插件菜单</b>　检查文件位置和层数，重启模拟器，必要时在 X-Plane 12 根目录的 Log.txt 搜索 CrewLink777。</li>
+<li><b>异地看不到对方</b>　确认双方已登录且共享已接受。Windows 副驾可以在 PowerShell 输入下列命令，把示例地址换成自己 Tailscale 里看到的机长地址。</li></ul>
+<pre><code>tailscale ping 100.101.102.103</code></pre>
+<p>有 pong 表示 Tailscale 层可以到达对方。via DERP 表示这一次走中继，可能增加延迟。仍需在插件里配对。如果共享给副驾的机长 IP 与机长看到的不同，机长按 <b>Show a code instead</b>，副驾选 <b>Enter address and code manually</b>，填入副驾所见的机长 IP 和机长私发的 32 位配对码。</p>
+<ul><li><b>网络可达但配对超时</b>　检查机长选的地址和防火墙。对方通过机长地址的 TCP 49777 加入。使用 Mac 代理模式时 Tailscale 自动转送到本机。不要关闭整个防火墙，也不要把端口转发到公网。</li>
+<li><b>提示 Match FF 或导航数据不一致</b>　核对两台机器上的机型、FF 六位版本号、AIRAC 周期、修订和数据库文件。772 和 77W 不能互配。</li></ul></details></section>
+<footer>本页的面板图片来自离线模拟。Windows 插件已通过 Wine 环境下的加载与通信测试，真实双机联飞仍待验证。只有点击外部链接才会打开官方站点。<br>
+参考资料　<a href="https://tailscale.com/docs/reference/faq/other-vpns">用户空间代理</a>　<a href="https://tailscale.com/docs/reference/tailscale-cli">连接诊断</a>　<a href="https://tailscale.com/docs/integrations/firewalls">防火墙和中继</a>　<a href="https://tailscale.com/docs/reference/faq/other-vpns">代理和其他 VPN</a>　<a href="https://tailscale.com/docs/reference/funnel-vs-sharing">共享范围</a></footer>
+</main></html>

@@ -70,12 +70,14 @@ struct Radio {
         priority = overrideKey;
         began = t;
         inhibit = false;
-        if (!host) {
-            serial++;
+        // Respect the busy state at key-down. A release can cross an FO
+        // request in flight, or a priority tap can still be awaiting release.
+        if (!priority && (remoteKeyed || owner == (host ? Officer : Captain))) {
+            inhibit = true;
             return;
         }
-        if (owner == Officer && !priority) {
-            inhibit = true;
+        if (!host) {
+            serial++;
             return;
         }
         grant(Captain);

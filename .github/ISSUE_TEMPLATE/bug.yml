@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a reproducible plugin or FO station problem.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: Please remove personal data. Do not upload invites, network addresses, flight plans, full logs, aircraft files or credentials.
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Component
+      options:
+        - Two-simulator plugin
+        - Browser FO station
+        - Installer or documentation
+        - Offline test
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Versions
+      description: OS, simulator, aircraft, plugin or browser version on each affected machine
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with the smallest sequence you can repeat.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Expected and observed behavior
+      description: What changed on each seat? Could you recover normal control?
+    validations:
+      required: true
