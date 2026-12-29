@@ -21,7 +21,7 @@
 配對前請先確認兩人安裝同一機場地景及版本，停在同一個實際位置。AIRAC 檢查不涵蓋地景包。舊版邀請無法沿用，兩端更新後請重新配對。
 
 1. 雙方各自使用有授權的 X‑Plane 和相符的機體。先關閉兩台電腦上的 X‑Plane，雙方都安裝 0.17.0-alpha.1。
-2. 解壓縮後把整個 `CrewLink777` 資料夾放到 `X-Plane 12/Resources/plugins/` 或 `X-Plane 11/Resources/plugins/`。不要多套一層同名資料夾。Windows 使用 win_x64，Mac 使用 mac_x64，兩個子資料夾可以一起保留。
+2. 手動安裝時，先把舊版移出外掛目錄，解壓縮後把整個 `CrewLink777` 資料夾放到 `X-Plane 12/Resources/plugins/` 或 `X-Plane 11/Resources/plugins/`。不要多套一層同名資料夾。Windows 使用 win_x64，Mac 使用 mac_x64，兩個子資料夾可以一起保留。若已透過安裝程式完成更新，跳過手動複製。
 3. Mac 包含 Intel 和 Apple Silicon 版本，只有本機簽章，未經 Apple 公證。如果系統攔截，請先核對來源，或自行編譯。不要關閉整台電腦的安全保護。要移除時，關閉模擬器並移出該插件資料夾即可。
 4. 載入同一款機體。B772 可嘗試 XP11.50 以上相容版及 XP12，B77W 限 XP12。兩邊 FF 的 `version-777.txt` 六位數必須完全一致。XP11 和 XP12 混用仍屬實驗。不要把 XP12 的機體硬搬到 XP11。
 
@@ -32,10 +32,10 @@
 ## 直接進 3D 駕駛艙
 
 1. **停在同一個機位**，兩機相距小於 45 公尺。兩人連上可互訪的區網或私人 VPN，拉好停車煞車，保持 1 倍速並解除暫停，xPilot 先離線。等機體初始化完成，核對電源狀態、選裝、配載、天氣、導航資料、航路版本和硬體位置。不用改排班或 SimBrief 計畫時間。
-2. **機長** 打開 **Plugins → CrewLink 777**，選 **Host via Tailscale** 或副駕可連到的私網位址旁的 **Host & copy invite**。這會覆蓋剪貼簿。把整段邀請私下傳給副駕。
+2. **機長** 打開 **Plugins → CrewLink 777**，選副駕可連到的私網位址旁的 **Host & copy invite**。只有 Mac 已設定本機 Tailscale 代理時，該代理的位址才顯示 **Host via Tailscale**。這會覆蓋剪貼簿。把整段邀請私下傳給副駕。
 3. **副駕** 複製整段邀請，在五分鐘內按 **Plugins → CrewLink 777 → Join from clipboard**。失敗時由機長重新建立邀請。配對成功後面板自動隱藏。直接在 3D 駕駛艙試一個燈光開關，核對兩邊反應。FF 可用 **Move to my seat** 移到對應座位，X-Camera 等插件可能接管視角。
 
-機長先飛。副駕在插件選單用 **Request, give or return control** 請求交接。兩人口頭確認並對齊實體操縱裝置後，機長在 12 秒內用同一指令交出。副駕可再按一次交還。機長可隨時用 **Captain take control** 收回。這些指令可以[綁定快捷鍵](#發話搶麥與接管)，不必開面板。
+機長先飛。副駕在插件選單用 **Request, give or return control** 請求交接。兩人口頭確認並對齊實體操縱裝置後，機長在 12 秒到期前用同一指令交出。逾時需重新申請。副駕可再按一次交還。機長可隨時用 **Captain take control** 收回。這些指令可以[綁定快捷鍵](#發話搶麥與接管)，不必開面板。
 
 ## 一頁處理日常操作
 

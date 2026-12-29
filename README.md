@@ -6,24 +6,31 @@ Practice flying X-Plane with a second pilot. The **0.17.0-alpha.1** plugin share
 
 **Offline alpha.** All preview screens use simulated inputs. Two real FF 777 aircraft on separate computers, a physical Windows PC and VATSIM are still unverified. Use your own licenses and start parked with xPilot offline. This independent project is unaffiliated with FlightFactor and Laminar Research.
 
-| What do you have? | Download from Releases | What can the FO do? |
+## Choose your setup
+
+| Setup | Download | First step |
 | --- | --- | --- |
-| Two simulators, matching aircraft | The macOS Universal or Windows x64 plugin ZIP for each seat, or the combined ZIP | Request control, test selected switches and keep an independent view |
-| One running FF 777 v2 and a browser | The separate FO station ZIP | View remote instruments and, with consent, operate the right CDU. The captain retains flight controls |
+| Two computers, one licensed simulator on each | [Mac](https://github.com/tickhou/CrewLink777/releases/download/v0.17.0-alpha.1/CrewLink777-v0.17.0-alpha.1-macOS-Universal.zip) · [Windows x64](https://github.com/tickhou/CrewLink777/releases/download/v0.17.0-alpha.1/CrewLink777-v0.17.0-alpha.1-Windows-x64.zip) · [Combined ZIP](https://github.com/tickhou/CrewLink777/releases/download/v0.17.0-alpha.1/CrewLink777-v0.17.0-alpha.1.zip) | [Install the plugin](#installation-and-rollback) on each computer to practice handoffs. |
+| One powered FF 777 v2 and a browser | [FO station ZIP](https://github.com/tickhou/CrewLink777/releases/download/v0.17.0-alpha.1/CrewLink777-FO-v1.1-alpha.2.zip) | [Open the browser station](#use-one-ff-aircraft-for-both-pilots) for instrument access. The captain retains flight controls. |
 
-[**Download the test build**](https://github.com/tickhou/CrewLink777/releases/tag/v0.17.0-alpha.1) · [40-second UI preview](https://github.com/tickhou/CrewLink777/releases/download/v0.17.0-alpha.1/CrewLink777-v0.17.0-alpha.1-demo.mp4) · [Report a ground test](https://github.com/tickhou/CrewLink777/issues/new?template=ground-test.yml)
+[Release notes and checksums](https://github.com/tickhou/CrewLink777/releases/tag/v0.17.0-alpha.1) · [40-second UI preview](https://github.com/tickhou/CrewLink777/releases/download/v0.17.0-alpha.1/CrewLink777-v0.17.0-alpha.1-demo.mp4) · [Supported aircraft](#targets)
 
-**First try** · [Parked test and English checklist](docs/ground-test.md) · [中文交互测试卡源文件](docs/ground-test.html) · [繁體中文安裝與操作](docs/zh-Hant.md) · [机型与按键](docs/aircraft.md)
+**Trying it with a friend?** Start with the [parked two-seat checklist](docs/ground-test.md). If you both have XP12 but different 777 builds, use matching stock C172s for a separate test. [Share a test result](https://github.com/tickhou/CrewLink777/issues/new?template=ground-test.yml) or [report a bug](https://github.com/tickhou/CrewLink777/issues/new?template=bug.yml). Include both versions and the first difference you saw. Keep invites, addresses and raw logs private.
 
-**Project** · [Changes](CHANGELOG.md) · [Test record](docs/verification.md) · [Build](docs/build.md) · [Report a problem](CONTRIBUTING.md) · [数据和隐私](docs/privacy.md) · [測試紀錄](docs/iterations-zh.md)
+**中文入门** · [繁體中文安裝與操作](docs/zh-Hant.md) · [机型与按键](docs/aircraft.md) · [数据和隐私](docs/privacy.md) · [測試紀錄](docs/iterations-zh.md)
 
-Open the downloaded HTML files locally. 解压后直接打开 docs/ground-test.html，可填写双机测试结果并导出。 The illustrated QuickStart and the Windows START-HERE guide are in the release packages. GitHub's automatically generated source archives contain no plugin binaries.
+解压插件包后，先打开 `CrewLink777-QuickStart.html` 看图解。Windows 也可以从 `START-HERE.html` 开始。用 `docs/ground-test.html` 填写和导出双机测试记录。
+
+**Development** · [Contributing](CONTRIBUTING.md) · [Build](docs/build.md) · [Test record](docs/verification.md) · [Changes](CHANGELOG.md) · [Private security reports](https://github.com/tickhou/CrewLink777/security/advisories/new)
 
 ## Installation and rollback
 
-Quit X-Plane. Verify the download against SHA256SUMS and extract it. For a manual installation, move the old CrewLink777 folder outside Resources/plugins first. Keep other plugins in place.
+Quit X-Plane on both computers. Download the plugin ZIP for each computer, verify it against [SHA256SUMS](https://github.com/tickhou/CrewLink777/releases/download/v0.17.0-alpha.1/SHA256SUMS) and extract it. Source archives contain no plugin binaries. Choose **one** installation method per computer.
 
-The optional **Install-Mac.command** or **Install-Windows.cmd** requires Python 3. Select the X-Plane root folder. The installer checks the packaged file, backs up the previous binary under `CrewLink777-backups` in the simulator root and updates only this operating system. For rollback, close X-Plane and restore the backed-up binary to its original architecture folder, or run `python3 install.py "/path/to/X-Plane 12" --restore "/path/to/backup/architecture"` from the extracted ZIP. Keep the same version at both seats.
+- **Copy the folder.** Move any previous CrewLink777 folder outside `Resources/plugins`. Copy the extracted `CrewLink777` folder into `Resources/plugins`. To roll back, quit X-Plane and restore the previous folder.
+- **Use the installer.** With Python 3 installed, run `Install-Mac.command` on macOS or `Install-Windows.cmd` on Windows. Select the X-Plane root folder. The installer updates only the current platform and saves its previous binary under `CrewLink777-backups` in the simulator root. To roll back, quit X-Plane and copy the saved binary back into the matching architecture folder.
+
+The Mac build supports Apple Silicon and Intel. It is ad-hoc signed and has no Apple notarization. If macOS blocks it, use a [trusted local build](docs/build.md).
 
 CrewLink's own code is under [MIT](LICENSE). See [third-party notices](THIRD_PARTY.md) for library, SDK and photo licenses.
 
@@ -33,13 +40,13 @@ For a single source of flight calculations, use the separate [FO station](docs/f
 
 ## Start a session
 
-**Install once.** Quit X-Plane and extract the ZIP on each computer. Copy the entire **CrewLink777** folder into **Resources/plugins/**. The plugin paths end in `CrewLink777/mac_x64/CrewLink777.xpl` on Mac and `CrewLink777/win_x64/CrewLink777.xpl` on Windows. Both pilots should use 0.17.0-alpha.1, protocol 16. The Mac build is ad-hoc signed and has no notarization. If macOS blocks the download, use a trusted local build. Remove the plugin folder to uninstall.
+**Check both installations.** Both pilots should use 0.17.0-alpha.1, protocol 16. Under `Resources/plugins`, the file must be at `CrewLink777/mac_x64/CrewLink777.xpl` on Mac or `CrewLink777/win_x64/CrewLink777.xpl` on Windows.
 
 1. **Park together.** Use the same trusted LAN or a private VPN. Load matching aircraft at the same stand, set the brakes and wait for initialization. Check the aircraft build, load, equipment, systems, weather, route revision and AIRAC. Use normal speed with the simulator unpaused. Pairing leaves your schedule and SimBrief times alone.
-2. The **Captain** opens **Plugins → CrewLink 777** and chooses **Host via Tailscale** or **Host & copy invite** on an address the FO can reach. This replaces the clipboard contents. Send the entire invitation privately.
+2. The **Captain** opens **Plugins → CrewLink 777** and selects **Host & copy invite** next to a private address the FO can reach. On a Mac with the [optional Tailscale adapter](#different-regions-and-vpn), its address appears as **Host via Tailscale**. Hosting replaces the clipboard contents. Send the entire invitation privately.
 3. The **First Officer** copies the invitation and selects **Plugins → CrewLink 777 → Join from clipboard** within five minutes. The panel hides after pairing. Try a light switch in the 3D cockpit and confirm its effect on both aircraft. On FF, use **Move to my seat** if needed.
 
-The Captain initially flies. The FO selects **Request, give or return control** in the plugin menu. Match your physical controls and confirm verbally. The Captain uses the same command within 12 seconds to grant the request. The FO can return control and the Captain can reclaim it with **Captain take control**. The flying seat supplies motion, throttle, pitch trim, pedal brakes and yoke data. [Bind these commands](#bind-the-crew-controls) to fly without opening the panel.
+The Captain initially flies. The FO selects **Request, give or return control** in the plugin menu. Match your physical controls and confirm verbally. The Captain uses the same command before the 12-second request expires. If it expires, the FO must request again. The FO can return control and the Captain can reclaim it with **Captain take control**. The flying seat supplies motion, throttle, pitch trim, pedal brakes and yoke data. [Bind these commands](#bind-the-crew-controls) to fly without opening the panel.
 
 ### When to open the panel
 

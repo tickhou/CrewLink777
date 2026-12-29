@@ -1,30 +1,41 @@
 name: Offline checks
+
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
-    inputs:
-      runner:
-        description: Choose a standard macOS runner for manual checks
-        type: choice
-        options:
-          - macos-15-intel
-          - macos-15
-        default: macos-15-intel
 
 permissions:
   contents: read
 
+concurrency:
+  group: offline-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   macos:
-    # Keep automatic checks on Intel while hosted ARM runners have limited capacity.
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
+    name: Apple Silicon · offline tests
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
+      - name: Verify the runner is Apple Silicon
+        run: test "$(uname -m)" = arm64
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the 12-second handoff deadline
+        run: |
+          clang++ -std=c++17 -Wall -Wextra tests/handoff_deadline_test.cpp -o "$RUNNER_TEMP/handoff"
+          "$RUNNER_TEMP/handoff"
       - name: Run model and loopback tests with sanitizers
         run: bash tools/test.sh
       - name: Exercise five synthetic delay profiles

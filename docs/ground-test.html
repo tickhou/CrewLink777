@@ -35,14 +35,15 @@
 <p class="help">记录只留在当前页面，刷新前请导出。导出只生成本地文本，未经检查不要直接贴到公开仓库。</p>
 <div class="actions"><button id="save">下载测试记录 .txt</button><button id="copy">复制 Markdown</button></div>
 <div role="status" id="status"></div>
+<p class="help">检查并删除私人信息后，可手动填写 <a href="https://github.com/tickhou/CrewLink777/issues/new?template=ground-test.yml" target="_blank" rel="noopener noreferrer">GitHub 地面测试表</a>，或单独<a href="https://github.com/tickhou/CrewLink777/issues/new?template=bug.yml" target="_blank" rel="noopener noreferrer">报告故障</a>。打开链接不会上传本页内容。</p>
 <details id="review"><summary>查看可粘贴到 GitHub 的记录</summary><pre id="out"></pre></details>
 </section></main>
 <script>
 const Q=id=>document.getElementById(id);
 const items=[
-['配对','机长用 Host & copy invite 或 Host via Tailscale 私下发送邀请。副驾在 5 分钟内选 Join from clipboard。核对两端都显示已连接。'],
+['配对','机长选可达的私网地址，点 Host & copy invite 并私发邀请。已配置本机 Tailscale 代理的 Mac 会在相应地址旁显示 Host via Tailscale。副驾在 5 分钟内选 Join from clipboard。核对两端都显示已连接。'],
 ['开关同步','由副驾切换一次防撞灯，机长核对实际灯位。由机长恢复，副驾再核对。记录两个方向的结果。'],
-['交给副驾','副驾选 Request, give or return control。口头确认并对齐操纵器后，机长在 12 秒内用同一指令确认。核对两端均显示副驾操纵。'],
+['交给副驾','副驾选 Request, give or return control。口头确认并对齐操纵器后，机长在 12 秒到期前用同一指令确认。超时后副驾重新申请。核对两端均显示副驾操纵。'],
 ['核对输入','保持飞机停稳，副驾小幅左右移动驾驶盘并回中，机长核对动作和方向。两端记录是否跳动、延迟或无响应。'],
 ['机长收回','机长选 Captain take control，双方确认操纵者已变为机长。副驾再小幅移动并回中，机长端驾驶盘应不再随副驾移动。'],
 ['断开与重连','选择 Disconnect，核对两端能各自操纵。保持停稳，用新邀请重连，重复一次灯光检查。']
